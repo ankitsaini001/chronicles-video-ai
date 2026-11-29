@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   check("title is 'My videos · <product>'", /<title>My videos · [^<]+<\/title>/.test(html));
   check("top bar: logo links to /dashboard", (html.match(/<a [^>]*>/g) ?? []).some((a) => a.includes('href="/dashboard"') && /aria-label="[^"]+: My videos"/.test(a)));
   check("top bar: 'My videos' is the current page", /aria-current="page"[^>]*>My videos<\/a>/.test(html));
-  check("top bar: Settings shown as 'Soon', no link to /settings", html.includes("Settings") && html.includes("Soon") && !html.includes('href="/settings"'));
+  check("top bar: Settings is a link to /settings (F33; it was 'Soon' before)", html.includes('href="/settings"'));
   check("top bar: 'Videos today: 0 of 3' pill", html.includes("Videos today: 0 of 3"));
   check("top bar: bell with no unread badge", html.includes('aria-label="Notifications"') && !html.includes("unread\"") && !html.includes("shadow-[0_0_8px_#f5a524]"));
   check("bell panel says 'No notifications yet'", html.includes("No notifications yet"));

@@ -85,6 +85,8 @@ export function LoginForm() {
         return setFormError({ message: AUTH_MESSAGES.TOO_MANY_ATTEMPTS });
       case "ACCOUNT_SUSPENDED":
         return setFormError({ message: AUTH_MESSAGES.ACCOUNT_SUSPENDED, contactLink: true });
+      case "ACCOUNT_CLOSED":
+        return setFormError({ message: AUTH_MESSAGES.ACCOUNT_CLOSED, contactLink: true });
       case "FORBIDDEN_ORIGIN":
         return setFormError({ message: AUTH_MESSAGES.FORBIDDEN_ORIGIN });
       case "INVALID_INPUT":

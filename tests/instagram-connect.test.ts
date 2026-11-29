@@ -390,7 +390,7 @@ describe("G2 start connecting", () => {
     expect(f.logs.join(" ")).toMatch(/INSTAGRAM_APP_ID.*TOKEN_ENCRYPTION_KEYS/);
     expect(f.logs.join(" ")).not.toContain(KEY_1);
     const settingsOff = await startConnect(at("/api/v1/instagram/connect"), flow({ api: null }).deps);
-    expect(location(settingsOff)).toBe("/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
+    expect(location(settingsOff)).toBe("/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
   });
 });
 
@@ -420,7 +420,7 @@ describe("G3 the callback", () => {
 
   it("Business works; a personal account → INSTAGRAM_ACCOUNT_INELIGIBLE and NOTHING is saved", async () => {
     const f = flow();
-    expect(location(await finishConnect(callback({ code: fakeCode("business", "shop"), state: stateFor({ kind: "settings" }) }), f.deps))).toBe("/dashboard?instagram=connected");
+    expect(location(await finishConnect(callback({ code: fakeCode("business", "shop"), state: stateFor({ kind: "settings" }) }), f.deps))).toBe("/settings?instagram=connected");
     expect(f.saved[0]!.accountType).toBe("BUSINESS");
     const p = flow();
     const r = await finishConnect(callback({ code: fakeCode("personal", "me"), state: stateFor({ kind: "publish", projectId: PROJECT }) }), p.deps);
@@ -438,11 +438,11 @@ describe("G3 the callback", () => {
     expect(f.saved).toHaveLength(0);
   });
 
-  it("forged state → dashboard; expired or another session's → its own page; all invalid_state, nothing called", async () => {
+  it("forged state → settings; expired or another session's → its own page; all invalid_state, nothing called", async () => {
     const f = flow();
     const good = stateFor({ kind: "publish", projectId: PROJECT });
     const [body] = good.split(".");
-    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: `${body}.AAAA` }), f.deps))).toBe("/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state");
+    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: `${body}.AAAA` }), f.deps))).toBe("/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state");
     const expired = stateFor({ kind: "publish", projectId: PROJECT }, "session-1", new Date(NOW.getTime() - 11 * 60_000));
     expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: expired }), f.deps))).toBe(`${publishBack}?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state`);
     const otherSession = stateFor({ kind: "publish", projectId: PROJECT }, "session-2");
@@ -450,10 +450,10 @@ describe("G3 the callback", () => {
     expect(f.saved).toHaveLength(0);
   });
 
-  it("a state naming ANOTHER user's project (signed, e.g. their own login) goes back to the dashboard", async () => {
+  it("a state naming ANOTHER user's project (signed, e.g. their own login) goes back to Settings", async () => {
     const f = flow();
     const r = await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "publish", projectId: FOREIGN_PROJECT }) }), f.deps);
-    expect(location(r)).toBe("/dashboard?instagram=connected");
+    expect(location(r)).toBe("/settings?instagram=connected");
   });
 
   it("posting not allowed on Instagram's page → missing_permission, NOTHING saved; no permission list → scopes [] (unknown)", async () => {
@@ -465,7 +465,7 @@ describe("G3 the callback", () => {
     const noList = new FakeInstagramApi("http://localhost:3233");
     const api: InstagramApi = { authorizeUrl: (s) => noList.authorizeUrl(s), exchangeCode: async (c) => ({ ...(await noList.exchangeCode(c)), permissions: null }), longLivedToken: (t) => noList.longLivedToken(t), profile: (t) => noList.profile(t) };
     const g = flow({ api });
-    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), g.deps))).toBe("/dashboard?instagram=connected");
+    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), g.deps))).toBe("/settings?instagram=connected");
     expect(g.saved[0]!.scopes).toEqual([]);
   });
 
@@ -487,7 +487,7 @@ describe("G3 the callback", () => {
     const logs: string[] = [];
     const r = setupFailed(callback({ code: "x", state: "y" }), new Error("The database is not set up (MONGODB_URI)."), (m) => logs.push(m));
     expect(r.status).toBe(302);
-    expect(location(r)).toBe("/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
+    expect(location(r)).toBe("/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
     expect(logs.join(" ")).toMatch(/not set up.*Error/);
   });
 
@@ -501,9 +501,9 @@ describe("G3 the callback", () => {
     const f = flow();
     expect(location(await finishConnect(callback({ code: fakeCode("broken", "a"), state: stateFor({ kind: "publish", projectId: PROJECT }) }), f.deps))).toBe(`${publishBack}?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=exchange_failed`);
     expect(f.logs.join(" ")).toMatch(/code_exchange failed: rejected \(HTTP 400\)/);
-    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), flow({ keysOk: false }).deps))).toBe("/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
+    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), flow({ keysOk: false }).deps))).toBe("/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=not_set_up");
     const db = flow({ save: async () => Promise.reject(Object.assign(new Error("write failed with e2e-long.creator.a.SECRET"), { code: 112 })) });
-    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), db.deps))).toBe("/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=exchange_failed");
+    expect(location(await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), db.deps))).toBe("/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=exchange_failed");
     expect(db.logs.join(" ")).toMatch(/Error \(code 112\)/);
     expect(db.logs.join(" ")).not.toContain("e2e-long");
   });

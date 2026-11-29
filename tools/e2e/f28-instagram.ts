@@ -311,9 +311,9 @@ async function main(): Promise<void> {
   const startB4 = await startConnect(b);
   const [body] = startB4.state.split(".");
   const forged = await get(b.cookie, callback({ code: `e2e.creator.bravo${tag}`, state: `${body}.${"A".repeat(43)}` }));
-  check("a forged state → /dashboard with invalid_state (its returnTo isn't trusted)", forged.location === "/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state", forged.location);
+  check("a forged state → /settings with invalid_state (its returnTo isn't trusted)", forged.location === "/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state", forged.location);
   const crossUser = await get(a.cookie, callback({ code: `e2e.creator.bravo${tag}`, state: startB4.state }));
-  check("B's state used by A (another session; B's project) → /dashboard invalid_state", crossUser.location === "/dashboard?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state", crossUser.location);
+  check("B's state used by A (another session; B's project) → /settings invalid_state", crossUser.location === "/settings?instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state", crossUser.location);
   const bSecond = await logInAgain(b);
   const otherSession = await get(bSecond, callback({ code: `e2e.creator.bravo${tag}`, state: startB4.state }));
   check("the same user in ANOTHER login session → back to Step 4 with invalid_state", otherSession.location === back(b, "instagram_error=INSTAGRAM_OAUTH_FAILED&reason=invalid_state"), otherSession.location);
@@ -365,8 +365,8 @@ async function main(): Promise<void> {
   const aOther = await get(a.cookie, callback({ code: `e2e.business.other${tag}`, state: startA3.state }));
   const aDocs = await connections().find({ ownerId: a.id }).toArray();
   check(
-    "A reconnects another (Business) account (returnTo settings → /dashboard until F33): ONE document per user, same id, active again",
-    aOther.location === "/dashboard?instagram=connected" && aDocs.length === 1 && aDocs[0]!._id.equals(docA!._id) && aDocs[0]!.status === "active" && aDocs[0]!.accountType === "BUSINESS" && aDocs[0]!.revokedAt === null,
+    "A reconnects another (Business) account (returnTo settings → /settings since F33): ONE document per user, same id, active again",
+    aOther.location === "/settings?instagram=connected" && aDocs.length === 1 && aDocs[0]!._id.equals(docA!._id) && aDocs[0]!.status === "active" && aDocs[0]!.accountType === "BUSINESS" && aDocs[0]!.revokedAt === null,
     `${aOther.location} docs ${aDocs.length}`,
   );
 

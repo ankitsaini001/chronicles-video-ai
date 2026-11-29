@@ -25,7 +25,7 @@ import { parseReturnTo, signState, verifyState, type ReturnTo } from "./state";
 // builds the real dependencies, tests pass fakes.
 //
 // Where "back" is: `publish:<projectId>` → /projects/<id>/publish (the user's own project only);
-// `settings` (the default) → /dashboard until the Settings page exists (F33), then /settings.
+// `settings` (the default) → /settings (F33; it was /dashboard before the Settings page existed).
 // F32: `page:<path>` → that signed-in page (the reconnect banner): /dashboard, /projects/new or one of the
 // user's own project pages (/projects/<id>[/storyboard|/video|/publish]); anything else → 400.
 // F28 review: G3 has its own counter (20/hour) after the state check and before any call to
@@ -36,8 +36,8 @@ import { parseReturnTo, signState, verifyState, type ReturnTo } from "./state";
 export type InstagramErrorCode = "INSTAGRAM_ACCOUNT_INELIGIBLE" | "INSTAGRAM_ACCOUNT_IN_USE" | "INSTAGRAM_BUSY" | "INSTAGRAM_OAUTH_FAILED" | "RATE_LIMITED";
 export type OAuthFailReason = "access_denied" | "invalid_state" | "exchange_failed" | "not_set_up" | "missing_permission";
 
-/** Where `settings` goes until F33 builds the Settings page. */
-export const SETTINGS_RETURN_PATH = "/dashboard";
+/** Where `settings` goes: the Settings page (F33). */
+export const SETTINGS_RETURN_PATH = "/settings";
 export const LOGIN_PATH = "/login";
 /** The permission publishing needs (the creator can un-tick it on Instagram's page). */
 export const PUBLISH_PERMISSION = "instagram_business_content_publish";

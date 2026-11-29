@@ -7,7 +7,7 @@ import { AppNav } from "./AppNav";
 import { NotificationsBell } from "./NotificationsBell";
 
 // The top bar on every signed-in page (Stitch "My videos" / "My videos (empty)"):
-// logo · My videos · Settings (soon) ········ Videos today: 0 of 3 · bell · avatar menu.
+// logo · My videos · Settings ········ Videos today: 0 of 3 · bell · avatar menu.
 // Phones: the top row keeps logo, bell and avatar; My videos, Settings and a shorter usage pill
 // move to a second row (from the md breakpoint everything fits on one row).
 
