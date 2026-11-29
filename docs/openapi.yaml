@@ -320,8 +320,8 @@ paths:
           $ref: '#/components/responses/Internal'
     patch:
       operationId: updateMe
-      summary: Update name, timezone and defaults
-      description: B2. At least one field. Rate limit 30/min. Origin check.
+      summary: Update name and defaults
+      description: B2. At least one field (name, defaultLanguage, defaultVoiceGender; F33 no timezone, the app shows India time). A switched-off language → 422 LANGUAGE_UNAVAILABLE. Rate limit 30/min. Origin check.
       tags: [Account]
       security:
         - sessionCookie: []
@@ -331,7 +331,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateMeRequest'
-            example: { defaultLanguage: hinglish, defaultVoiceGender: male }
+            example: { name: Ananya Iyer, defaultVoiceGender: male }
       responses:
         '200':
           description: Updated user.
@@ -358,12 +358,14 @@ paths:
           $ref: '#/components/responses/Unavailable'
     delete:
       operationId: deleteAccount
-      summary: Delete account (asynchronous cascade)
+      summary: Delete account (30-day soft delete, then erase)
       description: |
-        B3. Re-authenticates with the password and `confirm: "DELETE"`. Marks the user `deleting`, revokes all
-        sessions, cancels scheduled and publish_failed posts, then the `delete-account` Inngest function deletes R2 data, the
-        Instagram token and all owner-scoped records. **Idempotency-Key required.** Rate limit 3/hour.
-        409 INVALID_STATE while a post is publishing.
+        B3. Re-authenticates with the password and `confirm: "DELETE"`. In one transaction: user `deleting`, all
+        sessions deleted, scheduled and publish_failed posts cancelled (with their waiting jobs), jobs asked to stop, a
+        deletion request with eraseAfter = now + 30 days; then the Instagram connection is deleted. After 30 days the daily
+        Inngest job ("Daily maintenance") erases R2 files and all owner-scoped records (DATABASE.md §6.7).
+        **Idempotency-Key required** (its fingerprint leaves the password out). Rate limit 3/hour.
+        403 FORBIDDEN `wrong_password`; 409 INVALID_STATE while a post is publishing.
       tags: [Account]
       security:
         - sessionCookie: []
@@ -4373,9 +4375,6 @@ components:
           type: string
           minLength: 1
           maxLength: 80
-        timezone:
-          type: string
-          description: IANA timezone name.
         defaultLanguage:
           $ref: '#/components/schemas/Language'
         defaultVoiceGender:
