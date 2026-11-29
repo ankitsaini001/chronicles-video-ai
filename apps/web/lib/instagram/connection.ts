@@ -1,4 +1,4 @@
-import { InstagramBusyError, toInstagramConnectionResource, type InstagramConnectionDocument, type InstagramConnectionResource } from "@bytereel/db";
+import { effectiveConnectionStatus, InstagramBusyError, toInstagramConnectionResource, type InstagramConnectionDocument, type InstagramConnectionResource } from "@bytereel/db";
 import { ApiProblem } from "../api/v1";
 
 // G1 (connection status) and G4 (disconnect) (F28; API.md §14.7). The token is never part of an
@@ -41,8 +41,8 @@ export function meInstagram(
   now: Date = new Date(),
 ): { status: "not_connected" | "active" | "expired" | "error"; username: string | null } {
   if (!doc || doc.status === "revoked") return { status: "not_connected", username: null };
-  if (doc.status === "active" && doc.tokenExpiresAt && doc.tokenExpiresAt.getTime() <= now.getTime()) return { status: "expired", username: doc.username };
-  return { status: doc.status, username: doc.username };
+  const status = effectiveConnectionStatus(doc, now);
+  return { status: status === "revoked" ? "expired" : status, username: doc.username };
 }
 
 /** F32: does the creator need to reconnect Instagram (the banner on every signed-in page)? */

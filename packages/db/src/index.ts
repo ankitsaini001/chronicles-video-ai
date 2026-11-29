@@ -455,6 +455,7 @@ export {
   InstagramAccountInUseError,
   InstagramBusyError,
   saveInstagramConnection,
+  effectiveConnectionStatus,
   toInstagramConnectionResource,
   type InstagramAccountType,
   type InstagramConnectionDocument,

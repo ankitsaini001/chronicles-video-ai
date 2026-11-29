@@ -2,6 +2,7 @@ import {
   findProjectRender,
   findUnconfirmedPostOfOwner,
   getDb,
+  effectiveConnectionStatus,
   getInstagramConnection,
   getJob,
   isCheckablePost,
@@ -327,7 +328,10 @@ async function publishForm(
   // Re-review founder note: an unconfirmed post (any project) → a plain warning before connecting.
   const unconfirmed = await findUnconfirmedPostOfOwner(input.db, input.user.id);
   const connection: CardConnection | null =
-    connectionDoc && connectionDoc.status !== "revoked" ? { username: connectionDoc.username, profilePictureUrl: connectionDoc.profilePictureUrl, status: connectionDoc.status } : null;
+    connectionDoc && connectionDoc.status !== "revoked"
+      ? // F32 review SHOULD 2: the same status as B1 and the banner (a token past its end shows the reconnect state).
+        { username: connectionDoc.username, profilePictureUrl: connectionDoc.profilePictureUrl, status: effectiveConnectionStatus(connectionDoc, input.now) as CardConnection["status"] }
+      : null;
   const notice = instagramNotice(input.query);
   return (
     <div className="mx-auto w-full max-w-5xl pb-28">

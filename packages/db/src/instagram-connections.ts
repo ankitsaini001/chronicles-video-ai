@@ -57,14 +57,24 @@ export type InstagramConnectionResource = {
   lastRefreshedAt: string;
 };
 
-export function toInstagramConnectionResource(doc: InstagramConnectionDocument): InstagramConnectionResource {
+/**
+ * F32 code review SHOULD 2: the status every screen and answer shows (B1, G1, the Step 4 card, the banner).
+ * An `active` connection whose token end has passed is `expired` already (the daily job marks it in the
+ * database later), so the banner and the card never disagree.
+ */
+export function effectiveConnectionStatus(doc: Pick<InstagramConnectionDocument, "status"> & { tokenExpiresAt?: Date }, now: Date = new Date()): InstagramConnectionStatus {
+  if (doc.status === "active" && doc.tokenExpiresAt && doc.tokenExpiresAt.getTime() <= now.getTime()) return "expired";
+  return doc.status;
+}
+
+export function toInstagramConnectionResource(doc: InstagramConnectionDocument, now: Date = new Date()): InstagramConnectionResource {
   return {
     id: doc._id.toHexString(),
     igUserId: doc.igUserId,
     username: doc.username,
     accountType: doc.accountType,
     profilePictureUrl: doc.profilePictureUrl,
-    status: doc.status,
+    status: effectiveConnectionStatus(doc, now),
     tokenExpiresAt: doc.tokenExpiresAt.toISOString(),
     connectedAt: doc.connectedAt.toISOString(),
     lastRefreshedAt: doc.lastRefreshedAt.toISOString(),
@@ -231,6 +241,8 @@ export async function disconnectInstagram(db: Db, ownerId: string | ObjectId, no
         { $set: { status: "revoked", revokedAt: now }, $unset: { accessToken: "" } },
         { session, returnDocument: "after" },
       );
+      // F32 code review NICE 4: nothing to reconnect any more → the reconnect notifications are done with.
+      await db.collection(NOTIFICATIONS_COLLECTION).updateMany({ ownerId: owner, type: "instagram_reconnect", readAt: null }, { $set: { readAt: now } }, { session });
       await db.collection(AUDIT_LOGS_COLLECTION).insertOne(
         { schemaVersion: 1, actorId: owner, action: "instagram.disconnected", subject: { type: "instagramConnection", id: existing._id }, data: { igUserId: existing.igUserId, username: existing.username }, at: now },
         { session },

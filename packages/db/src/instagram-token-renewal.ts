@@ -19,6 +19,8 @@ export const RENEWAL_RULES = {
   renewWhenLeftMs: 10 * 24 * 60 * 60_000,
   /** Instagram only renews a token that is at least 24 hours old. */
   minAgeMs: 24 * 60 * 60_000,
+  /** At most this many connections per daily run (Inngest allows 1,000 steps per run). */
+  batch: 900,
 } as const;
 
 /** Why a connection became `expired`: Instagram refused the token (code 190), or its end has passed. */
@@ -42,7 +44,9 @@ export async function findConnectionsDueForRenewal(db: Db, now: Date): Promise<{
   const found = await connections(db)
     .find({ status: "active", accessToken: { $exists: true }, tokenExpiresAt: { $lt: new Date(now.getTime() + RENEWAL_RULES.renewWhenLeftMs) } }, { projection: { _id: 1, ownerId: 1 } })
     .sort({ tokenExpiresAt: 1 })
-    .limit(1000)
+    // One step per connection + find-due: stay under Inngest's 1,000 steps per run (code review NICE 3);
+    // any left over are taken the next day (soonest end first).
+    .limit(RENEWAL_RULES.batch)
     .toArray();
   return found.map((c) => ({ id: c._id.toHexString(), ownerId: c.ownerId.toHexString() }));
 }

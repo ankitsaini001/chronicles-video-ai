@@ -40,8 +40,15 @@ Bell icon with notifications. A "Instagram needs reconnecting" banner on every p
 - **Banner's way back:** G2 accepts `returnTo=page:<path>` for `/dashboard`, `/projects/new` and the user's own project pages, so "Reconnect Instagram" comes back to the same page. A failed connect shows its plain reason inside the banner (not on Step 4, which shows its own).
 - **B1:** an `active` connection whose token end has passed already reads `expired` (the banner doesn't wait for the daily job).
 - **Reconnecting** marks the unread `instagram_reconnect` notifications read.
-- **Any other refusal** from Meta's refresh (not 190 / OAuthException, not temporary) changes nothing (logged), tried again the next day. Token keys missing or a token that can't be decrypted also change nothing (that's our setup, not the creator's connection).
+- **Any other refusal** from Meta's refresh (not code 190 / 102, not temporary; any other OAuthException included, see the code review) changes nothing (logged), tried again the next day. Token keys missing or a token that can't be decrypted also change nothing (that's our setup, not the creator's connection).
 - **B6** has its own 30/min counter (`notifications-read`), no Idempotency-Key (repeating it is harmless).
+
+**Code review fixes (2026-11-29; no MUST):**
+- **SHOULD 1:** only Meta code **190** (any subcode) and **102** mean a dead token. Other `OAuthException` codes (100 bad parameter, 10 / 200–299 permissions, 368 temporary block, …) change nothing and are tried again the next day; a token past its end is still caught by its date.
+- **SHOULD 2:** one status everywhere (`effectiveConnectionStatus` in `packages/db/src/instagram-connections.ts`): B1, G1, the Step 4 card and the caption suggestions read an active connection past its end as `expired`, so the banner and the card never disagree (the card shows "Instagram needs reconnecting", no Publish/Schedule form).
+- **NICE 3:** the daily run takes at most 900 connections (Inngest's 1,000 steps per run); the rest the next day.
+- **NICE 4:** G4 Disconnect marks the `instagram_reconnect` notifications read in its transaction.
+- **NICE 5:** e2e on real MongoDB: two renewals from the same starting document → the first saves, the second writes nothing; a renewal or expiry started before a reconnect changes nothing.
 
 **How it works (as built):** API.md B5/B6 "As built (F32)", ARCHITECTURE §17.6 and §19 (+ §13.1 `refresh-instagram-tokens`, `publish-post`), DATABASE.md 4.21 and 4.24 "As built (F32)".
 
@@ -50,7 +57,7 @@ Bell icon with notifications. A "Instagram needs reconnecting" banner on every p
 - [x] 2. Screens: the bell panel (mark read, mark all, show older, empty/error states), the reconnect banner in the app shell
 - [x] 3. Tests with the stand-in Instagram (refresh ok / 190 / 500) and a private Inngest: `tools/e2e/f32-notifications.ts`; F30, F31, F28 e2e again
 - [x] 4. Docs: API.md, openapi.yaml, DATABASE.md, ARCHITECTURE.md, this file, the tracker
-- [ ] 5. Code review + fixes
+- [x] 5. Code review + fixes *(2026-11-29: no MUST; SHOULD 1–2 and NICE 3–5 fixed)*
 - [ ] 6. Founder test (apply the F32 index; see below)
 
 ## How we test it (done when all are ticked)
@@ -74,3 +81,4 @@ Bell icon with notifications. A "Instagram needs reconnecting" banner on every p
 | 2026-11-28 | Step 2 (screens, commit 64e5d06): `NotificationsBell.tsx` (panel per design), `ReconnectBanner.tsx` in the app layout, new icons. Checked in headless Chrome at 1280 px and 390 px (screenshots `runs/f32-work/*.png`). |
 | 2026-11-29 | Step 3 (tests, commit 01c63f3): `tools/e2e/f32-notifications.ts` 40/40 (private Inngest running the real daily function by its event; stand-in refresh ok / 190 / 500); F30 71/71, F31 49/49, F28 43/43; full unit suite and `next build` pass. |
 | 2026-11-29 | Step 4 docs (API.md, openapi.yaml, DATABASE.md, ARCHITECTURE.md, tracker). Next: code review, then the founder's test. |
+| 2026-11-29 | Code review (no MUST) fixes: SHOULD 1 (dead = 190/102 only), SHOULD 2 (one connection status for B1/G1/Step 4), NICE 3 (900 per run), NICE 4 (Disconnect marks reconnect notifications read), NICE 5 (race cases on real MongoDB). Unit 1,349/1,349; F32 e2e 43/43, F30 71/71, F31 49/49, F28 43/43; typecheck and `next build` pass. Next: the founder's test. |

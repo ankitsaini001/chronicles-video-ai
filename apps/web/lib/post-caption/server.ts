@@ -1,4 +1,4 @@
-import { CAPTION_EDIT_STATES, findProjectRender, getInstagramConnection, getOwnedProject, getProjectPlanVersion, toCaptionDraftResource, type ProjectDocument, type RenderDocument } from "@bytereel/db";
+import { CAPTION_EDIT_STATES, effectiveConnectionStatus, findProjectRender, getInstagramConnection, getOwnedProject, getProjectPlanVersion, toCaptionDraftResource, type ProjectDocument, type RenderDocument } from "@bytereel/db";
 import type { Db } from "mongodb";
 import { storyboardChangedSince } from "../video/review-state";
 import type { CaptionTarget } from "./handler";
@@ -29,7 +29,7 @@ export async function loadCaptionTarget(db: Db, ownerId: string, projectId: stri
     // The storyboard the video was made from (approved): its title as the creator sees it, and every
     // scene's narration joined into one text per scene.
     script: version ? { title: project.title, scenes: version.plan.scenes.map((scene) => scene.narration.map((n) => n.text).join(" ")) } : null,
-    instagramActive: connection?.status === "active",
+    instagramActive: connection ? effectiveConnectionStatus(connection) === "active" : false,
     draft: project.captionDraft ? toCaptionDraftResource(project.captionDraft) : null,
   };
 }

@@ -6,15 +6,18 @@ import {
   closeMongoClient,
   completeGenerateJob,
   decryptToken,
+  encryptToken,
   ensureIndexes,
   getDb,
   indexesForFeatures,
   INSTAGRAM_RECONNECT_NOTIFICATION,
   JOB_NOTIFICATIONS,
+  markConnectionExpired,
   newGenerateJob,
   newPlanJob,
   readDbConfig,
   readTokenKeys,
+  saveRenewedToken,
   tokenAad,
   type InstagramConnectionDocument,
   type JobDocument,
@@ -47,7 +50,9 @@ import { ObjectId } from "mongodb";
  * approval_invalidated (H7 on a scheduled post), instagram_reconnect. B5: own items only, newest first,
  * unreadOnly, cursor pages, bad cursor → 400, signed out → 401; B6: ids mark one (a repeat counts 0),
  * another user's ids are not touched, all: true, bad bodies → 400, no Origin → 403; B1 unread count and
- * the bell's label. The F32 TTL index (30 days) on the TEST database only.
+ * the bell's label. The F32 TTL index (30 days) on the TEST database only. Code review NICE 5: on real MongoDB,
+ * two renewals from the same starting document → the first saves, the second writes nothing; a renewal or
+ * expiry that started before a reconnect changes nothing.
  *
  * TEMP FILES: never in /tmp. In every terminal used below, first run from the repo root:
  *   mkdir -p runs/.tmp && export TMPDIR="$PWD/runs/.tmp"
@@ -446,6 +451,38 @@ async function main(): Promise<void> {
     retry.status === 202 && published?.state === "published" && (await liveReels(caption)) === 1 && (await notesOf(a, { type: "post_published", postId: published._id })).length === 1,
     `${retry.status} ${published?.state} reels=${await liveReels(caption)}`,
   );
+
+  // ---------- code review NICE 5: the conditional renewal writes on real MongoDB ----------
+  const current = (await connectionOf(a))!;
+  const fresh = (n: string) => ({ connection: current, accessToken: encryptToken(`e2e-long.creator.${accountA}.${n}`, serverKeys, tokenAad(a.id, igA)), tokenExpiresAt: new Date(Date.now() + 60 * DAY), now: new Date() });
+  const first = await saveRenewedToken(db, fresh("race1"));
+  const second = await saveRenewedToken(db, fresh("race2"));
+  const afterRace = (await connectionOf(a))!;
+  check(
+    "two renewals from the SAME starting document: the first saves (true), the second changes nothing (false); the first one's token is kept",
+    first && !second && decryptToken(afterRace.accessToken!, serverKeys, tokenAad(a.id, igA)) === `e2e-long.creator.${accountA}.race1`,
+  );
+  const staleSave = await saveRenewedToken(db, { connection: dead, accessToken: encryptToken("e2e-long.creator.stale.x", serverKeys, tokenAad(a.id, igA)), tokenExpiresAt: new Date(Date.now() + 60 * DAY), now: new Date() });
+  const staleExpire = await markConnectionExpired(db, { connection: dead, reason: "token_invalid", now: new Date() });
+  const afterStale = (await connectionOf(a))!;
+  check(
+    "a stale renewal started before the reconnect changes nothing (save false, expire false): still active with the newer token, no new notification",
+    !staleSave && !staleExpire && afterStale.status === "active" && afterStale.accessToken?.ciphertext === afterRace.accessToken?.ciphertext && (await notesOf(a, { type: "instagram_reconnect" })).length === 1,
+  );
+
+  // ---------- code review SHOULD 2: a token past its end reads expired in B1, G1 and on Step 4 alike ----------
+  const pStep4 = await seedProject(a.id, "Why leaves fall / F32 e2e");
+  const savedEnd = (await connectionOf(a))!.tokenExpiresAt;
+  await connections().updateOne({ ownerId: a.id }, { $set: { tokenExpiresAt: new Date(Date.now() - 60_000) } });
+  const g1 = await getJson(a.cookie, "/api/v1/instagram/connection");
+  const b1 = await getJson(a.cookie, "/api/v1/me");
+  const step4 = await get(a.cookie, `/projects/${pStep4.projectId}/publish`);
+  check(
+    "an active connection past its end: G1 and B1 say expired, the banner shows, Step 4 says reconnect and offers no Publish/Schedule form",
+    g1.json.connection?.status === "expired" && b1.json.instagram?.status === "expired" && step4.text.includes(BANNER) && step4.text.includes("Instagram needs reconnecting. Please connect again.") && step4.text.includes("Connect your Instagram") && !step4.text.includes('data-testid="when-now"'),
+    `${g1.json.connection?.status} ${b1.json.instagram?.status} ${step4.status}`,
+  );
+  await connections().updateOne({ ownerId: a.id }, { $set: { tokenExpiresAt: savedEnd } });
 
   // ---------- the job notifications ----------
   // storyboard_ready: a real plan job (Gemini stand-in) on the private Inngest.

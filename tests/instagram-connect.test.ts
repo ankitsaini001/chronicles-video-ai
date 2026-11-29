@@ -652,9 +652,15 @@ describe("disconnect (G4) and the resources", () => {
       "posts.findOne": () => null,
       "posts.find": () => ({ toArray: async () => [] }),
       "instagramConnections.findOneAndUpdate": () => ({ ...doc, accessToken: undefined, status: "revoked", revokedAt: NOW }),
+      "notifications.updateMany": () => ({}),
       "auditLogs.insertOne": () => ({}),
     });
     const out = await disconnectInstagram(fake.db, OWNER.toHexString(), NOW);
+    // F32 review NICE 4: the reconnect notifications are marked read in the same transaction.
+    const read = fake.calls.find((c) => c.name === "notifications.updateMany")!.args;
+    expect(read[0]).toEqual({ ownerId: OWNER, type: "instagram_reconnect", readAt: null });
+    expect(read[1]).toEqual({ $set: { readAt: NOW } });
+    expect(read[2]).toHaveProperty("session");
     expect(out).toMatchObject({ status: "revoked", revokedAt: NOW });
     const update = fake.calls.find((c) => c.name === "instagramConnections.findOneAndUpdate")!.args;
     expect(update[0]).toEqual({ _id: doc._id, ownerId: OWNER });
@@ -680,6 +686,7 @@ describe("disconnect (G4) and the resources", () => {
       "notifications.insertMany": () => ({}),
       "notifications.insertOne": () => ({}),
       "instagramConnections.findOneAndUpdate": () => ({ ...doc, accessToken: undefined, status: "revoked", revokedAt: NOW }),
+      "notifications.updateMany": () => ({}),
       "auditLogs.insertOne": () => ({}),
     });
     await disconnectInstagram(fake.db, OWNER, NOW);

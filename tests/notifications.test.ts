@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   decryptToken,
+  effectiveConnectionStatus,
   encryptToken,
   endCaptionJob,
   endGenerateJob,
@@ -16,6 +17,7 @@ import {
   POST_NOTIFICATIONS,
   saveRenewedToken,
   toNotificationResource,
+  toInstagramConnectionResource,
   tokenAad,
   type InstagramConnectionDocument,
   type JobDocument,
@@ -343,8 +345,45 @@ describe("the refresh call to Instagram (fake fetch)", () => {
     expect((await fail(400, { error: { type: "GraphMethodException", code: 100 } })).kind).toBe("rejected");
     expect((await fail(200, { access_token: "x" })).kind).toBe("transient"); // no expires_in
     expect(((await new MetaTokenRefresher(async () => Promise.reject(new TypeError("fetch failed"))).refresh("t").catch((e: unknown) => e as InstagramRefreshError)) as InstagramRefreshError).kind).toBe("transient");
-    expect(refusalKind(401, 190, null)).toBe("invalid");
-    expect(refusalKind(400, null, "OAuthException")).toBe("invalid");
+    expect(refusalKind(401, 190)).toBe("invalid");
+    expect(refusalKind(400, 102)).toBe("invalid");
+    expect(refusalKind(400, null)).toBe("rejected");
+  });
+});
+
+describe("code review SHOULD 1: only 190 / 102 mean a dead token", () => {
+  const throughMeta = (status: number, error: Record<string, unknown>) => {
+    const r = renewal(async () => ({ accessToken: "x", expiresInSeconds: 1 }));
+    const meta = new MetaTokenRefresher(async () => new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json" } }));
+    r.deps.refresher = () => ({ ok: true, refresher: meta });
+    return r;
+  };
+  it("OAuthException 100 / 10 / 200 / 368 → nothing changes (tried again tomorrow)", async () => {
+    for (const code of [100, 10, 200, 368]) {
+      const r = throughMeta(400, { type: "OAuthException", code, message: "x" });
+      expect(await renewConnection(connection(), r.deps)).toBe("transient");
+      expect(r.expired).toEqual([]);
+      expect(r.saved).toEqual([]);
+    }
+  });
+  it("190 (with a subcode) and 102 → expired", async () => {
+    for (const error of [{ type: "OAuthException", code: 190, error_subcode: 463 }, { type: "OAuthException", code: 190, error_subcode: 460 }, { type: "OAuthException", code: 102 }]) {
+      const r = throughMeta(400, error);
+      expect(await renewConnection(connection(), r.deps)).toBe("expired");
+      expect(r.expired[0].reason).toBe("token_invalid");
+    }
+  });
+});
+
+describe("code review SHOULD 2: one status for B1, G1 and the Step 4 card", () => {
+  it("an active connection past its end is expired everywhere; others as stored", () => {
+    const ended = connection({ tokenExpiresAt: new Date(NOW.getTime() - 1) });
+    expect(effectiveConnectionStatus(ended, NOW)).toBe("expired");
+    expect(toInstagramConnectionResource(ended, NOW).status).toBe("expired");
+    expect(meInstagram(ended, NOW).status).toBe("expired");
+    expect(effectiveConnectionStatus(connection(), NOW)).toBe("active");
+    expect(effectiveConnectionStatus(connection({ status: "revoked", tokenExpiresAt: new Date(NOW.getTime() - 1) }), NOW)).toBe("revoked");
+    expect(effectiveConnectionStatus(connection({ status: "error" }), NOW)).toBe("error");
   });
 });
 
