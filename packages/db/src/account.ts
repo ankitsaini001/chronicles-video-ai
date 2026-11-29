@@ -450,6 +450,8 @@ export async function eraseAccount(db: Db, requestId: string, deps: { deleteFile
   await db.collection(SESSION_COLLECTION).deleteMany({ userId: owner });
   await db.collection(ACCOUNT_COLLECTION).deleteMany({ userId: owner });
   await users(db).deleteOne({ _id: owner, status: "deleting" });
+  // This request, and any earlier one that was cancelled by a restore (it still names the person).
+  await requests(db).deleteMany({ kind: "account", ownerId: owner });
   await requests(db).deleteOne({ _id: request._id });
   return { outcome: "erased", filesDeleted };
 }

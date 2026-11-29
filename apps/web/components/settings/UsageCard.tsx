@@ -14,7 +14,7 @@ function UsageRow({ label, usage, unit, testId }: { label: string; usage: Usage;
         <span className="text-text">{label}</span>
         <span className="font-mono text-[13px] text-muted">{text}</span>
       </div>
-      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={usage.limit} aria-valuenow={usage.used} aria-valuetext={text} className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={usage.limit} aria-valuenow={usage.used} aria-valuetext={text} className="h-1.5 w-full overflow-hidden rounded-full bg-line">
         <div className="h-full rounded-full bg-amber" style={{ width: `${percent}%` }} />
       </div>
     </div>
