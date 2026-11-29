@@ -43,6 +43,12 @@ export const JOB_CANCELLED = "job.cancelled";
  */
 export const INSTAGRAM_TOKENS_REFRESH_REQUESTED = "instagram.tokens.refresh.requested";
 
+/**
+ * F33: run the whole daily maintenance job now (token renewal + the day-30 account erase). Same function
+ * as the cron; for tests, or "Send event" in the Inngest Dev Server after `npm run db -- erase-account-now`.
+ */
+export const DAILY_MAINTENANCE_REQUESTED = "daily.maintenance.requested";
+
 /** F32: when the daily token renewal runs: 10:30 AM India time (a time the founder's computer is usually on; any time works on the server). */
 export const INSTAGRAM_TOKENS_REFRESH_CRON = "TZ=Asia/Kolkata 30 10 * * *";
 

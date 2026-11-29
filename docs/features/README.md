@@ -92,7 +92,7 @@ This folder is our build plan. **One file = one feature.** If we ever lose track
 
 | # | Feature | Depends on | Status |
 |---|---|---|---|
-| F33 | [Settings page](F33-settings.md) | F32 | ⬜ Not started |
+| F33 | [Settings page](F33-settings.md) | F32 | 🔄 Building |
 | F34 | [Admin: allow-list and users](F34-admin-allowlist-users.md) | F33 | ⬜ Not started |
 | F35 | [Admin: reset-password link + reset page](F35-admin-reset-password.md) | F34 | ⬜ Not started |
 | F36 | [Admin: jobs, spend and limits](F36-admin-jobs-spend.md) | F35 | ⬜ Not started |

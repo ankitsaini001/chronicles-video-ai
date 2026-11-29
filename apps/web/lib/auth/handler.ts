@@ -13,6 +13,9 @@ import { AUTH_MESSAGES, SIGN_IN_LIMITS, SIGN_UP_LIMITS } from "./messages";
 //      15 minutes), then Better Auth checks the password. Wrong email or wrong password get the
 //      same 401; a lock gets the same 429 as the rate limits (no hint that the email exists).
 //   5. get-session (A4): 120 per minute per IP
+//   6. change-password (A5, F33): signed in, 5 per 15 minutes per user, strict body (currentPassword,
+//      newPassword 8–128, optional revokeOtherSessions which is FORCED to true: every other session
+//      is logged out), Better Auth's wrong-password answer gets our plain words
 // Error bodies use Better Auth's shape { code, message } so the forms handle one shape.
 
 export interface AuthHandlerDeps {
@@ -28,6 +31,10 @@ export interface AuthHandlerDeps {
   hitSignInEmailLimit: (email: string) => Promise<RateLimitResult>;
   /** Counts one get-session request for this IP address. */
   hitGetSessionLimit: (ip: string) => Promise<RateLimitResult>;
+  /** F33 A5: the signed-in (active) user's id for this request, or null. */
+  getSessionUserId: (request: Request) => Promise<string | null>;
+  /** F33 A5: counts one change-password attempt for this user. */
+  hitChangePasswordLimit: (userId: string) => Promise<RateLimitResult>;
   /** The account lock counters on `user` (packages/db login-guard). */
   loginGuard: {
     getLock: (email: string) => Promise<LoginLock>;
@@ -56,6 +63,7 @@ export async function handleAuthRequest(request: Request, deps: AuthHandlerDeps)
 
   if (endpoint.id === "A1") return signUp(request, deps);
   if (endpoint.id === "A2") return signIn(request, deps);
+  if (endpoint.id === "A5") return changePassword(request, deps);
   if (endpoint.id === "A4") {
     const limit = await deps.hitGetSessionLimit(clientIp(request.headers, deps.trustForwardedFor));
     if (!limit.allowed) return tooManyAttempts(limit.retryAfterSeconds);
@@ -109,6 +117,50 @@ async function signIn(request: Request, deps: AuthHandlerDeps): Promise<Response
   }
   // e.g. 403 ACCOUNT_SUSPENDED (correct password, account not active): neither a failure nor a success.
   return response;
+}
+
+/** A5 change password (F33). */
+async function changePassword(request: Request, deps: AuthHandlerDeps): Promise<Response> {
+  const userId = await deps.getSessionUserId(request);
+  if (!userId) return authError(401, "UNAUTHORIZED", "Please log in again.");
+  const limit = await deps.hitChangePasswordLimit(userId);
+  if (!limit.allowed) return tooManyAttempts(limit.retryAfterSeconds);
+
+  const body = await readJsonBody(request);
+  if (body instanceof Response) return body;
+  const checked = checkChangePasswordBody(body.value);
+  if (!checked.ok) return authError(checked.status, checked.code, checked.message);
+
+  // revokeOtherSessions is always true (ARCHITECTURE §10.1): the other browsers are logged out.
+  const response = await deps.forward(withJsonBody(request, { ...checked.value, revokeOtherSessions: true }));
+  if (response.ok) return response;
+  if (response.status === 400 && (await errorCodeOf(response)) === "INVALID_PASSWORD") return authError(400, "INVALID_PASSWORD", AUTH_MESSAGES.INVALID_PASSWORD);
+  return response;
+}
+
+export type ChangePasswordBody = { currentPassword: string; newPassword: string };
+type CheckedChangePassword = { ok: true; value: ChangePasswordBody } | { ok: false; status: 400; code: string; message: string };
+
+const CHANGE_PASSWORD_KEYS = new Set(["currentPassword", "newPassword", "revokeOtherSessions"]);
+
+/**
+ * API.md A5 body: currentPassword (1–128), newPassword (8–128), optional revokeOtherSessions (a boolean,
+ * ignored: the server always revokes). Any other field is refused.
+ */
+export function checkChangePasswordBody(body: unknown): CheckedChangePassword {
+  const fail = (code: string, message: string): CheckedChangePassword => ({ ok: false, status: 400, code, message });
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return fail("INVALID_INPUT", AUTH_MESSAGES.INVALID_INPUT);
+  const record = body as Record<string, unknown>;
+  const extra = Object.keys(record).filter((k) => !CHANGE_PASSWORD_KEYS.has(k));
+  if (extra.length > 0) return fail("INVALID_INPUT", `These fields can't be sent: ${extra.slice(0, 5).join(", ")}.`);
+  if ("revokeOtherSessions" in record && typeof record.revokeOtherSessions !== "boolean") return fail("INVALID_INPUT", AUTH_MESSAGES.INVALID_INPUT);
+  const current = record.currentPassword;
+  if (typeof current !== "string" || current.length < 1 || current.length > SIGN_UP_LIMITS.passwordMax) return fail("INVALID_PASSWORD", AUTH_MESSAGES.INVALID_PASSWORD);
+  const next = record.newPassword;
+  if (typeof next !== "string") return fail("INVALID_INPUT", AUTH_MESSAGES.PASSWORD_LENGTH);
+  if (next.length < SIGN_UP_LIMITS.passwordMin) return fail("PASSWORD_TOO_SHORT", AUTH_MESSAGES.PASSWORD_LENGTH);
+  if (next.length > SIGN_UP_LIMITS.passwordMax) return fail("PASSWORD_TOO_LONG", AUTH_MESSAGES.PASSWORD_LENGTH);
+  return { ok: true, value: { currentPassword: current, newPassword: next } };
 }
 
 /** API.md §2: at most 64 KB, valid JSON. Returns the parsed value or the error answer. */

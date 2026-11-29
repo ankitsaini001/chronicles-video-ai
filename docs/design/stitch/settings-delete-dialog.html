@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!--
+  Stitch "ByteReel — Settings (Delete Account Dialog)" (screen cf7caef67e134756965ae5d000fc2eba), F33.
+  Only the dialog is kept here: the page behind it is settings.html (the corrected Settings screen).
+  Founder-approved fixes (2026-11-29): the overlay covers the whole viewport (fixed inset-0), and the
+  page behind uses the corrected Delete account text from settings.html. Built as an accessible dialog
+  (focus trap, Esc closes, aria-modal) in apps/web/components/settings/DeleteAccountDialog.tsx.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>ByteReel — Settings (Delete Account Dialog)</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;700;800&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Ubuntu:wght@400;500;700&amp;display=swap" rel="stylesheet"/>
+<script>
+    tailwind.config = { theme: { extend: {
+      colors: { bg: '#0B0806', surface: '#15100B', 'surface-2': '#1A120A', amber: { DEFAULT: '#F5A524' }, text: '#F7EFE6', 'text-muted': '#B5A795', line: '#F5A52426' },
+      fontFamily: { display: ['"Exo 2"', 'sans-serif'], body: ['"Ubuntu"', 'sans-serif'], mono: ['"JetBrains Mono"', 'monospace'] } } } };
+  </script>
+<style>body { background-color: #0B0806; color: #F7EFE6; font-family: 'Ubuntu', sans-serif; margin: 0; }</style>
+</head>
+<body class="min-h-screen bg-bg text-text font-body">
+<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0B0806]/75 backdrop-blur-[4px]" id="delete-account-modal"><div class="w-full max-w-[520px] rounded-3xl p-8 bg-[#15100B] border border-[#FB7185]/30 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.9),0_0_40px_rgba(251,113,133,0.1)] space-y-5"><div class="w-12 h-12 rounded-full bg-[#33141B] border border-[#FB7185]/25 flex items-center justify-center text-[#FB7185]"><svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.8" viewbox="0 0 24 24"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" stroke-linecap="round" stroke-linejoin="round"></path></svg></div><div><h3 class="font-display font-bold text-2xl text-text tracking-tight">Delete your account?</h3></div><div class="space-y-3 text-sm text-text-muted leading-relaxed font-body"><div class="flex items-start gap-2.5"><span class="w-1.5 h-1.5 rounded-full bg-[#FB7185] mt-2 shrink-0"></span><p><strong class="text-text font-medium">Straight away:</strong> you're signed out everywhere, scheduled posts are cancelled and Instagram is disconnected.</p></div><div class="flex items-start gap-2.5"><span class="w-1.5 h-1.5 rounded-full bg-[#FB7185] mt-2 shrink-0"></span><p><strong class="text-text font-medium">For 30 days:</strong> your videos and projects are kept, in case you change your mind. Email us to undo it.</p></div><div class="flex items-start gap-2.5"><span class="w-1.5 h-1.5 rounded-full bg-[#FB7185] mt-2 shrink-0"></span><p><strong class="text-text font-medium">After 30 days:</strong> everything is erased for good. Posts already on Instagram stay there.</p></div></div><div class="space-y-4 pt-1"><div class="space-y-2"><label class="block font-mono text-xs uppercase tracking-wider text-text-muted font-medium">YOUR PASSWORD</label><input class="w-full bg-[#1A120A] border border-amber/15 rounded-2xl px-4 py-3 text-sm text-text placeholder-text-muted/40 focus:outline-none focus:border-[#FB7185] transition-colors" placeholder="Enter your password" type="password"/></div><div class="space-y-2"><label class="block font-mono text-xs uppercase tracking-wider text-text-muted font-medium">TYPE DELETE TO CONFIRM</label><input class="w-full bg-[#1A120A] border border-amber/15 rounded-2xl px-4 py-3 text-sm text-text placeholder-text-muted/50 tracking-wider font-mono focus:outline-none focus:border-[#FB7185] transition-colors" placeholder="DELETE" type="text"/></div></div><div class="flex items-center justify-end gap-3 pt-3"><button class="rounded-full px-5 py-2.5 text-sm font-medium text-text border border-amber/20 hover:border-amber/40 bg-transparent transition-colors" type="button">Keep my account</button><button class="rounded-full px-5 py-2.5 text-sm font-semibold text-white bg-[#E11D48] opacity-50 cursor-not-allowed shadow-[0_0_20px_rgba(225,29,72,0.3)]" disabled="" type="button">Delete my account</button></div></div></div>
+</body>
+</html>

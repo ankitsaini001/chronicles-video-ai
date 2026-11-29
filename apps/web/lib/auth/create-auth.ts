@@ -111,10 +111,13 @@ export function createAuth({ config, database, invites, plugins = [], logError =
           // Only `active` users get a session (API.md §3.1). Runs for every new session (log in,
           // sign-up, change password), after the password was checked, so a wrong password still
           // gets the generic "incorrect" answer and this answer never reveals that an email exists.
-          // `suspended` and `deleting` (account deletion in progress) are both refused.
+          // `suspended` and `deleting` (account deletion in progress) are both refused; F33: a deleted
+          // account (`deleting`, within its 30 days) gets its own plain answer, ACCOUNT_CLOSED.
           before: async (session, ctx) => {
             const user = ctx ? await ctx.context.internalAdapter.findUserById(session.userId) : null;
-            if ((user as { status?: unknown } | null)?.status !== "active") {
+            const status = (user as { status?: unknown } | null)?.status;
+            if (status === "deleting") throw APIError.from("FORBIDDEN", { code: "ACCOUNT_CLOSED", message: AUTH_MESSAGES.ACCOUNT_CLOSED });
+            if (status !== "active") {
               throw APIError.from("FORBIDDEN", { code: "ACCOUNT_SUSPENDED", message: AUTH_MESSAGES.ACCOUNT_SUSPENDED });
             }
           },

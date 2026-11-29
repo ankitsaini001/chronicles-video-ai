@@ -139,17 +139,26 @@ export interface ApiEndpoint<B = undefined> {
   /** API.md §6: an `Idempotency-Key` header is required; repeats replay the first answer. */
   idempotent?: boolean;
   /**
+   * F33 (B3): the part of the body that makes up the Idempotency-Key fingerprint (default: all of it).
+   * B3 leaves the password out, so no hash of a password is ever stored in `idempotencyKeys`.
+   */
+  fingerprintBody?: (body: unknown) => unknown;
+  /**
    * The endpoint's work. Return a plain value (sent as 200 JSON), an `ApiResult` (another status),
    * or a ready Response (not for idempotent endpoints). Throw `ApiProblem` for a documented error.
    */
   handle: (context: ApiContext<B>) => Promise<unknown>;
 }
 
-/** A success answer with a status other than 200 (e.g. 201 Created). */
+/**
+ * A success answer with a status other than 200 (e.g. 201 Created). `headers` (F33: B3 clears the
+ * session cookie) are sent with this answer only, never saved for an idempotent replay.
+ */
 export class ApiResult {
   constructor(
     readonly status: number,
     readonly body: unknown,
+    readonly headers: readonly [string, string][] = [],
   ) {}
 }
 
@@ -220,7 +229,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     if (idempotencyKey !== null) {
       if (!deps.idempotency) throw new Error("This endpoint needs an idempotency store.");
-      const fingerprint = requestFingerprint(request.method, new URL(request.url).pathname, rawBody);
+      const fingerprint = requestFingerprint(request.method, new URL(request.url).pathname, endpoint.fingerprintBody ? endpoint.fingerprintBody(rawBody) : rawBody);
       const begin = await deps.idempotency.begin(user.id, idempotencyKey, fingerprint);
       if (begin.kind === "reused") return apiError(422, "IDEMPOTENCY_KEY_REUSED", API_MESSAGES.IDEMPOTENCY_KEY_REUSED, requestId);
       if (begin.kind === "in_progress") return apiError(409, "IDEMPOTENCY_IN_PROGRESS", API_MESSAGES.IDEMPOTENCY_IN_PROGRESS, requestId);
@@ -235,6 +244,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     let status: number;
     let payload: unknown;
+    let extraHeaders: readonly [string, string][] = [];
     try {
       const result = await endpoint.handle({ request, user, requestId, body, idempotencyLock: lock });
       if (result instanceof Response) {
@@ -246,6 +256,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
         return response;
       }
       [status, payload] = result instanceof ApiResult ? [result.status, result.body] : [200, result];
+      if (result instanceof ApiResult) extraHeaders = result.headers;
     } catch (error) {
       if (!(error instanceof ApiProblem)) throw error;
       if (lock !== null) {
@@ -265,7 +276,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
       await deps.idempotency!.finish(lock, status, payload);
       lock = null;
     }
-    return apiJson(payload, requestId, status);
+    return apiJson(payload, requestId, status, extraHeaders);
   } catch (error) {
     logError(`API ${request.method} ${new URL(request.url).pathname} failed (request ${requestId}).`, error);
     // API.md §6: 5xx answers are not saved, so the client may retry with the same key.
@@ -365,8 +376,11 @@ export function canonicalJson(value: unknown): string {
 }
 
 /** A success answer (API.md §2: the resource itself, no wrapper). */
-export function apiJson(body: unknown, requestId: string, status = 200): Response {
-  return Response.json(body, { status, headers: commonHeaders(requestId) });
+export function apiJson(body: unknown, requestId: string, status = 200, extraHeaders: readonly [string, string][] = []): Response {
+  const headers = new Headers(commonHeaders(requestId));
+  // append, not set: two Set-Cookie headers must both be sent.
+  for (const [name, value] of extraHeaders) headers.append(name, value);
+  return Response.json(body, { status, headers });
 }
 
 /** An error answer in the /api/v1 envelope (API.md §4.1). */

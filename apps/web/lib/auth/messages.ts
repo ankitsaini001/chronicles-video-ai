@@ -12,6 +12,10 @@ export const AUTH_MESSAGES = {
   PASSWORDS_DIFFERENT: "The two passwords don't match.",
   INVALID_EMAIL_OR_PASSWORD: "Email or password is incorrect",
   ACCOUNT_SUSPENDED: `Your account is paused. Contact the ${SITE.name} team.`,
+  /** F33: correct password, but the account was deleted (status `deleting`, within the 30 days). */
+  ACCOUNT_CLOSED: `This account was closed. To restore it within 30 days, contact the ${SITE.name} team.`,
+  /** F33 A5: the current password is wrong. */
+  INVALID_PASSWORD: "Your current password is incorrect.",
   TOO_MANY_ATTEMPTS: "Too many attempts. Please wait 15 minutes and try again.",
   FORBIDDEN_ORIGIN: "Please reload the page and try again.",
   INVALID_INPUT: "Something in the form isn't right. Please check it and try again.",

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | ⬜ Not started |
+| **Status** | 🔄 Building |
 | **Phase** | A6 · Settings, admin and launch |
 | **Depends on** | F32 |
 | **Design** | Stitch: ByteReel — Settings |
@@ -41,4 +41,4 @@ _We break this into small steps together when we start this feature._
 ## Progress log
 | Date | What happened |
 |---|---|
-| | |
+| 2026-11-29 | Founder approved the plan and the design (Stitch "Settings (Corrected)" + "Delete Account Dialog"). Step 1 (server) built: B2, B3 with the safety rules, ACCOUNT_CLOSED login refusal, A5 forced revoke + 5/15 min, the erase step in the daily job, `restore-account` / `erase-account-now` |

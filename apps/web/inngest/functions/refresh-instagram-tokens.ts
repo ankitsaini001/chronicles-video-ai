@@ -1,17 +1,22 @@
-import { findConnectionsDueForRenewal, getDb, readDbConfig } from "@bytereel/db";
+import { findAccountsDueForErase, findConnectionsDueForRenewal, getDb, readDbConfig } from "@bytereel/db";
 import type { Inngest } from "inngest";
+import { cleanUpPendingDeletions, eraseAccountById } from "@/lib/account/erase-server";
 import { renewConnectionById } from "@/lib/instagram/renewal-server";
-import { INSTAGRAM_TOKENS_REFRESH_CRON, INSTAGRAM_TOKENS_REFRESH_REQUESTED } from "../client";
+import { DAILY_MAINTENANCE_REQUESTED, INSTAGRAM_TOKENS_REFRESH_CRON, INSTAGRAM_TOKENS_REFRESH_REQUESTED } from "../client";
 
-// `refresh-instagram-tokens` (F32; ARCHITECTURE §17.6): once a day, every `active` Instagram connection
-// whose token has fewer than 10 days left (and is older than 24 hours) gets a new ~60-day token. A token
-// Instagram refuses (or one already past its end) turns the connection `expired` with ONE "Instagram needs
-// reconnecting" notification; anything temporary changes nothing and is tried again the next day. The
-// work is lib/instagram/token-renewal.ts (shared with the publish job, which renews before posting).
-// - Triggers: the daily cron, and the event `instagram.tokens.refresh.requested` (tests, or "Send event"
-//   in the Inngest Dev Server).
-// - One step per connection (each re-reads its connection; a retried step is safe: the save is
-//   conditional on the token it started from). One run at a time.
+// The ONE daily job, shown as "Daily maintenance" (its id stays `refresh-instagram-tokens`: changing an
+// id makes Inngest see a new function). Two kinds of work:
+// 1. F32 (ARCHITECTURE §17.6): every `active` Instagram connection whose token has fewer than 10 days
+//    left (and is older than 24 hours) gets a new ~60-day token. A token Instagram refuses (or one past its
+//    end) turns the connection `expired` with ONE "Instagram needs reconnecting" notification; anything
+//    temporary changes nothing and is tried again the next day (lib/instagram/token-renewal.ts).
+// 2. F33 (DATABASE.md §6.7): accounts deleted 30 days ago are erased (one step each, safe to repeat:
+//    lib/account/erase-server.ts → packages/db account.ts `eraseAccount`); first, any Instagram connection
+//    still left for a pending deletion is deleted (Meta's rule; B3 normally did it already).
+// - Triggers: the daily cron (10:30 AM India time), and the events `instagram.tokens.refresh.requested`
+//   (F32) and `daily.maintenance.requested` (F33): tests, or "Send event" in the Inngest Dev Server.
+// - Inngest allows 1,000 steps per run: at most 900 renewals + 1 clean-up + 50 erases + 2 look-ups.
+// - One run at a time.
 
 function database() {
   const settings = readDbConfig(process.env);
@@ -23,8 +28,8 @@ export function createRefreshInstagramTokensFunction(inngest: Inngest) {
   return inngest.createFunction(
     {
       id: "refresh-instagram-tokens",
-      name: "Renew Instagram tokens",
-      triggers: [{ cron: INSTAGRAM_TOKENS_REFRESH_CRON }, { event: INSTAGRAM_TOKENS_REFRESH_REQUESTED }],
+      name: "Daily maintenance",
+      triggers: [{ cron: INSTAGRAM_TOKENS_REFRESH_CRON }, { event: INSTAGRAM_TOKENS_REFRESH_REQUESTED }, { event: DAILY_MAINTENANCE_REQUESTED }],
       concurrency: [{ limit: 1 }],
       retries: 2,
     },
@@ -36,7 +41,15 @@ export function createRefreshInstagramTokensFunction(inngest: Inngest) {
         const outcome = await step.run(`renew-${connection.id}`, () => renewConnectionById(db, connection));
         outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
       }
-      return { checked: due.length, outcomes };
+
+      const instagramCleaned = await step.run("deletion-cleanup", () => cleanUpPendingDeletions(db));
+      const toErase = await step.run("find-erase-due", () => findAccountsDueForErase(db, new Date()));
+      const erased: Record<string, number> = {};
+      for (const request of toErase) {
+        const result = await step.run(`erase-${request.id}`, () => eraseAccountById(db, request.id));
+        erased[result.outcome] = (erased[result.outcome] ?? 0) + 1;
+      }
+      return { checked: due.length, outcomes, instagramCleaned, eraseDue: toErase.length, erased };
     },
   );
 }

@@ -20,7 +20,7 @@ export interface RateLimitRule {
   windowSeconds: number;
 }
 
-/** The auth limits from API.md §3.7. A5/A6 limits come with F33/F35. */
+/** The auth limits from API.md §3.7. The A5 limit came with F33; A6 comes with F35. */
 export const AUTH_RATE_LIMITS = {
   /** A1 sign-up: 5 requests per 15 minutes per IP address. */
   signUpPerIp: { name: "signup-ip", limit: 5, windowSeconds: 15 * 60 },
@@ -30,6 +30,8 @@ export const AUTH_RATE_LIMITS = {
   signInPerEmail: { name: "signin-email", limit: 5, windowSeconds: 15 * 60 },
   /** A4 get-session: 120 requests per minute per IP address. */
   getSessionPerIp: { name: "session-ip", limit: 120, windowSeconds: 60 },
+  /** A5 change password: 5 attempts per 15 minutes per signed-in user (F33). */
+  changePasswordPerUser: { name: "change-password-user", limit: 5, windowSeconds: 15 * 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** The /api/v1 limits from API.md §10.3, per signed-in user. More arrive with each endpoint. */
@@ -66,6 +68,10 @@ export const API_RATE_LIMITS = {
   publishPerUser: { name: "publish", limit: 10, windowSeconds: 60 * 60 },
   /** B6 mark notifications read: 30 per minute, its own counter (F32; API.md §10.3 "B2, B3, B6"). */
   markNotificationsReadPerUser: { name: "notifications-read", limit: 30, windowSeconds: 60 },
+  /** B2 update name and defaults: 30 per minute (F33). */
+  updateMePerUser: { name: "me-update", limit: 30, windowSeconds: 60 },
+  /** B3 delete account: 3 per hour, counted also when the password is wrong (F33). */
+  deleteAccountPerUser: { name: "delete-account", limit: 3, windowSeconds: 60 * 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export interface RateLimitDocument {

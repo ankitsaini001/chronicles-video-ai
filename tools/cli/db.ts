@@ -6,7 +6,9 @@ import {
   closeMongoClient,
   confirmCheckedPost,
   ensureIndexes,
+  eraseAccountNow,
   explainDbError,
+  findPendingAccountDeletion,
   getDb,
   INDEX_FEATURES,
   INDEXES,
@@ -23,6 +25,7 @@ import {
   readDbConfig,
   redactConnectionString,
   removeInvite,
+  restoreAccount,
   type PostDocument,
 } from "@bytereel/db";
 import { loadLocalEnvFile } from "@bytereel/pipeline/config/config";
@@ -37,6 +40,12 @@ import { loadLocalEnvFile } from "@bytereel/pipeline/config/config";
  *   npm run db -- clear-unconfirmed-post <postId> --published <permalink> | --not-posted [--apply]
  *        (F30 ops) settle a post whose publish was never confirmed, after checking the creator's
  *        Instagram by hand. Any owner. Prints what it will change; changes nothing without --apply.
+ *   npm run db -- restore-account <email> [--apply]
+ *        (F33 ops, until the admin page F34) undo an account deletion within its 30 days: the account
+ *        is active again, the deletion request cancelled. Dry run without --apply.
+ *   npm run db -- erase-account-now <email> [--apply]
+ *        (F33, the founder's own test only) a pending account deletion is erased at the NEXT daily run
+ *        instead of after 30 days (its eraseAfter becomes now). Dry run without --apply.
  * Exit codes: 0 = ok, 1 = failed, 2 = usage error.
  */
 
@@ -47,7 +56,9 @@ const USAGE = `Usage:
   npm run db -- invite list
   npm run db -- invite remove <email>
   npm run db -- clear-unconfirmed-post <postId> --published <https://www.instagram.com/reel/...> [--apply]
-  npm run db -- clear-unconfirmed-post <postId> --not-posted [--apply]`;
+  npm run db -- clear-unconfirmed-post <postId> --not-posted [--apply]
+  npm run db -- restore-account <email> [--apply]
+  npm run db -- erase-account-now <email> [--apply]`;
 
 const INSTAGRAM_LINK = /^https:\/\/(www\.)?instagram\.com\/[^\s]+$/;
 
@@ -59,7 +70,8 @@ type Parsed =
   | { command: "invite"; action: "add"; email: string; note: string | undefined }
   | { command: "invite"; action: "list" }
   | { command: "invite"; action: "remove"; email: string }
-  | { command: "clear-unconfirmed-post"; postId: string; outcome: { published: string } | "not_posted"; apply: boolean };
+  | { command: "clear-unconfirmed-post"; postId: string; outcome: { published: string } | "not_posted"; apply: boolean }
+  | { command: "restore-account" | "erase-account-now"; email: string; apply: boolean };
 
 /** Read and check the command line before anything connects. Returns an error text on bad input. */
 function parseCommand(argv: string[]): Parsed | string {
@@ -100,6 +112,14 @@ function parseCommand(argv: string[]): Parsed | string {
         if ((values.published !== undefined) === notPosted) return "Give exactly one of --published <link> or --not-posted.";
         if (values.published !== undefined && !INSTAGRAM_LINK.test(values.published)) return "--published needs the reel's https://www.instagram.com/... link.";
         return { command, postId: positionals[0]!, outcome: notPosted ? "not_posted" : { published: values.published! }, apply: values.apply ?? false };
+      }
+      case "restore-account":
+      case "erase-account-now": {
+        const { values, positionals } = parseArgs({ args: rest, options: { apply: { type: "boolean" } }, allowPositionals: true, strict: true });
+        if (positionals.length !== 1) return `"${command}" needs exactly one email.`;
+        const normalized = normalizeEmail(positionals[0] ?? "");
+        if (!normalized.ok) return normalized.problem;
+        return { command, email: normalized.email, apply: values.apply ?? false };
       }
       default:
         return "Unknown command.";
@@ -180,6 +200,9 @@ export async function runDbCommand(argv: string[], print: Print, env: NodeJS.Pro
       }
       case "clear-unconfirmed-post":
         return await clearUnconfirmedPost(db, parsed, safePrint);
+      case "restore-account":
+      case "erase-account-now":
+        return await accountDeletionCommand(db, parsed, safePrint);
     }
   } catch (error) {
     if (error instanceof InviteInputError) {
@@ -249,6 +272,55 @@ async function clearUnconfirmedPost(db: ReturnType<typeof getDb>, parsed: Extrac
     }
     throw error;
   }
+}
+
+/**
+ * F33 ops (docs/features/F33-settings.md "Ops"): restore a deleted account within its 30 days, or (the
+ * founder's own test) let the next daily run erase it now. Both need a PENDING account deletion. Prints
+ * the plan; writes only with --apply (audit `via: ops_cli`).
+ */
+async function accountDeletionCommand(db: ReturnType<typeof getDb>, parsed: Extract<Parsed, { command: "restore-account" | "erase-account-now" }>, print: Print): Promise<number> {
+  const found = await findPendingAccountDeletion(db, parsed.email);
+  if (!found.ok) {
+    print([`${found.reason} Nothing changed.`]);
+    return 1;
+  }
+  const { user, request } = found;
+  const now = new Date();
+  const eraseAfter = request.eraseAfter ?? now;
+  print([
+    `Account ${user.email} in ${db.databaseName}: status ${user.status}`,
+    `  deletion asked ${request.requestedAt.toISOString()}; erase after ${eraseAfter.toISOString()} (${eraseAfter > now ? "still within the 30 days" : "due: the next daily run erases it"})`,
+  ]);
+  if (parsed.command === "restore-account") {
+    if (eraseAfter <= now) {
+      print(["Too late to restore: the 30 days are over (or erase-account-now was used), and the next daily run erases it. Nothing changed."]);
+      return 1;
+    }
+    print([
+      "Plan: the account becomes active again (they can log in) and the deletion request is cancelled.",
+      "  Posts that were cancelled stay cancelled (the creator approves again). Instagram must be connected again.",
+    ]);
+    if (!parsed.apply) {
+      print(["Nothing changed. Run the same command with --apply to do it."]);
+      return 0;
+    }
+    const done = await restoreAccount(db, { requestId: request._id, ownerId: user._id, now });
+    print([done ? `Done: ${user.email} is restored and can log in again.` : "It changed meanwhile (restored already, or now past the 30 days). Nothing changed."]);
+    return done ? 0 : 1;
+  }
+  print([
+    "Plan: erase it at the NEXT daily run instead of after 30 days (erase after = now). It can't be restored afterwards.",
+    '  To run the daily job now: Inngest Dev Server (http://localhost:8288) → Functions → "Daily maintenance" → Invoke,',
+    '  or Events → Send event with the name "daily.maintenance.requested" and data {}.',
+  ]);
+  if (!parsed.apply) {
+    print(["Nothing changed. Run the same command with --apply to do it."]);
+    return 0;
+  }
+  const done = await eraseAccountNow(db, { requestId: request._id, ownerId: user._id, now });
+  print([done ? "Done: the next daily run erases this account." : "It changed meanwhile. Nothing changed."]);
+  return done ? 0 : 1;
 }
 
 // Run when called directly (npm run db -- ...).
