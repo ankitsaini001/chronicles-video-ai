@@ -450,7 +450,7 @@ paths:
     get:
       operationId: listNotifications
       summary: In-app notifications
-      description: B5. Sorted by createdAt desc. Cursor pagination.
+      description: B5. Own notifications only, sorted by createdAt desc (then _id). Cursor pagination (a cursor is made for one unreadOnly value). As built (F32) the answer also has unreadCount and each item an icon and a link. Rate limit 300/min (shared reads).
       tags: [Notifications]
       security:
         - sessionCookie: []
@@ -472,8 +472,9 @@ paths:
                 $ref: '#/components/schemas/NotificationPage'
               example:
                 items:
-                  - { id: 673310f19f1e4b2a7c0d9a01, type: video_ready, projectId: 67330d5e9f1e4b2a7c0d2a10, postId: null, title: Your video is ready, message: '"How UPI payments work" is ready to review.', readAt: null, createdAt: '2026-11-12T05:46:12.000Z' }
+                  - { id: 673310f19f1e4b2a7c0d9a01, type: video_ready, projectId: 67330d5e9f1e4b2a7c0d2a10, postId: null, title: Your video is ready, message: '"How UPI payments work" is ready to review.', readAt: null, createdAt: '2026-11-12T05:46:12.000Z', icon: video, link: /projects/67330d5e9f1e4b2a7c0d2a10 }
                 nextCursor: null
+                unreadCount: 1
         '400':
           $ref: '#/components/responses/InvalidInput'
         '401':
@@ -486,7 +487,7 @@ paths:
     post:
       operationId: markNotificationsRead
       summary: Mark notifications read
-      description: B6. Send exactly one of `ids` (1–100) or `all true`. Foreign or unknown ids are ignored. Rate limit 30/min.
+      description: B6. Send exactly one of `ids` (1–100) or `all true`. Foreign, unknown or already-read ids are ignored and not counted. Origin check. Rate limit 30/min (own counter).
       tags: [Notifications]
       security:
         - sessionCookie: []
@@ -2976,7 +2977,7 @@ components:
       enum: [rename, edit_idea, archive, edit_storyboard, request_revision, approve_storyboard, cancel_job, retry_job, edit_captions, download, publish, cancel_post, retry_post]
     NotificationType:
       type: string
-      enum: [storyboard_ready, video_ready, needs_input, generate_failed, post_published, post_failed, approval_invalidated, instagram_reconnect]
+      enum: [storyboard_ready, storyboard_failed, video_ready, video_failed, post_published, post_failed, approval_invalidated, instagram_reconnect]
     UserRole:
       type: string
       enum: [creator, admin]
@@ -3371,6 +3372,13 @@ components:
           $ref: '#/components/schemas/NullableTimestamp'
         createdAt:
           $ref: '#/components/schemas/Timestamp'
+        icon:
+          type: string
+          description: F32 (additive). The bell's icon chip; `missed` is a post_failed that missed its scheduled time.
+          enum: [posted, video, storyboard, approval, failed, missed, reconnect]
+        link:
+          type: [string, 'null']
+          description: F32 (additive). `/projects/{projectId}`, the reel's https permalink (post_published), or null (instagram_reconnect).
     BrainstormChoice:
       type: object
       additionalProperties: false
@@ -4873,6 +4881,10 @@ components:
             $ref: '#/components/schemas/Notification'
         nextCursor:
           $ref: '#/components/schemas/NextCursor'
+        unreadCount:
+          type: integer
+          minimum: 0
+          description: F32 (additive). The user's unread notifications (same as B1 unreadNotifications).
     AllowlistPage:
       type: object
       required: [items, nextCursor]
