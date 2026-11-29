@@ -7,6 +7,7 @@ import { cleanIdeaText } from "./idea-text";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { getJob, JOBS_COLLECTION, retryEventId, type JobDocument, type JobStage } from "./jobs";
 import { PLAN_VERSIONS_COLLECTION, type PlanVersionDocument } from "./plan-versions";
+import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import { invalidateOpenPosts } from "./post-approval";
 import { assertLanguageEnabled, POST_OPEN_PROJECT_STATES, ProjectActionError, PROJECTS_COLLECTION, type ProjectDocument } from "./projects";
 import { RENDER_SCHEMA_VERSION, RENDERS_COLLECTION, type RenderDocument } from "./renders";
@@ -669,9 +670,13 @@ export async function endCaptionJob(
         };
       }
       await jobs.updateOne({ _id: job._id, attempt: job.attempt, state: job.state }, { $set: { ...set, render: null, finishedAt: now, updatedAt: now } }, { session });
-      await db
+      const project = await db
         .collection<ProjectDocument>(PROJECTS_COLLECTION)
-        .updateOne({ _id: job.projectId, activeJobId: job._id }, { $set: { state: "video_ready", activeJobId: null, lastError: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session });
+        .findOneAndUpdate({ _id: job.projectId, activeJobId: job._id }, { $set: { state: "video_ready", activeJobId: null, lastError: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session, projection: { title: 1 } });
+      // F32: a caption fix notifies only when it fails (not when cancelled; its success shows on the video page).
+      if (project && input.outcome === "failed") {
+        await notifyProject(db, session, { ownerId: job.ownerId, projectId: job.projectId, type: "video_failed", words: JOB_NOTIFICATIONS.captions_failed, title: project.title, now });
+      }
       ended = true;
     });
   } finally {

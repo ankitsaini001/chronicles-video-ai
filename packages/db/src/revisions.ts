@@ -7,6 +7,7 @@ import { isLanguageEnabled, languageUnavailableMessage } from "./languages";
 import { getJob, JOB_SCHEMA_VERSION, JOBS_COLLECTION, PLAN_ERROR_RETRYABLE, PLAN_STAGES, retryEventId, type JobDocument, type PlanCheckpoint, type PlanJobErrorCode } from "./jobs";
 import type { PlanJobContext, ValidPlanToSave } from "./plan-jobs";
 import { decodeCursor, diffScenes, encodeCursor, InvalidCursorError, PLAN_VERSION_SCHEMA_VERSION, PLAN_VERSIONS_COLLECTION, type PlanVersionDocument, type SceneDiff } from "./plan-versions";
+import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import { invalidateOpenPosts } from "./post-approval";
 import { assertLanguageEnabled, POST_OPEN_PROJECT_STATES, ProjectActionError, PROJECTS_COLLECTION, STORYBOARD_EDIT_STATES, type ProjectDocument } from "./projects";
 import { assertStoryboardEditable, ObjectIdString } from "./storyboard-edits";
@@ -509,7 +510,11 @@ export async function failReviseJob(
       if (job.inputRef.revisionId) {
         await db.collection<RevisionDocument>(REVISIONS_COLLECTION).updateOne({ _id: job.inputRef.revisionId, status: "pending" }, { $set: { status: "failed", updatedAt: now } }, { session });
       }
-      await db.collection<ProjectDocument>(PROJECTS_COLLECTION).updateOne({ _id: job.projectId, activeJobId: job._id }, { $set: { activeJobId: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session });
+      const project = await db
+        .collection<ProjectDocument>(PROJECTS_COLLECTION)
+        .findOneAndUpdate({ _id: job.projectId, activeJobId: job._id }, { $set: { activeJobId: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session, projection: { title: 1 } });
+      // F32: a storyboard change notifies only when it fails (its success shows on the storyboard page).
+      if (project) await notifyProject(db, session, { ownerId: job.ownerId, projectId: job.projectId, type: "storyboard_failed", words: JOB_NOTIFICATIONS.revision_failed, title: project.title, now });
       failed = true;
     });
   } finally {

@@ -26,6 +26,8 @@ import { parseReturnTo, signState, verifyState, type ReturnTo } from "./state";
 //
 // Where "back" is: `publish:<projectId>` → /projects/<id>/publish (the user's own project only);
 // `settings` (the default) → /dashboard until the Settings page exists (F33), then /settings.
+// F32: `page:<path>` → that signed-in page (the reconnect banner): /dashboard, /projects/new or one of the
+// user's own project pages (/projects/<id>[/storyboard|/video|/publish]); anything else → 400.
 // F28 review: G3 has its own counter (20/hour) after the state check and before any call to
 // Instagram; a token without the publishing permission is not saved (`reason=missing_permission`);
 // the token is encrypted bound to `${ownerId}:${igUserId}`.
@@ -66,7 +68,13 @@ function redirect(location: string, requestId: string): Response {
 }
 
 export function returnPath(returnTo: ReturnTo | null): string {
+  if (returnTo?.kind === "page") return returnTo.path;
   return returnTo?.kind === "publish" ? `/projects/${returnTo.projectId}/publish` : SETTINGS_RETURN_PATH;
+}
+
+/** The project a returnTo points at (publish step or a project page; F32), or null. */
+function returnProject(returnTo: ReturnTo | null): string | null {
+  return returnTo?.kind === "publish" ? returnTo.projectId : returnTo?.kind === "page" ? returnTo.projectId : null;
 }
 
 function withQuery(path: string, params: Record<string, string>): string {
@@ -79,7 +87,8 @@ function errorQuery(code: InstagramErrorCode, reason?: OAuthFailReason): Record<
 
 /** A publish returnTo of another user's (or a missing) project goes to the dashboard instead. */
 async function safeReturn(deps: InstagramFlowDeps, userId: string, returnTo: ReturnTo | null): Promise<ReturnTo | null> {
-  if (returnTo?.kind === "publish" && !(await deps.ownsProject(userId, returnTo.projectId))) return null;
+  const projectId = returnProject(returnTo);
+  if (projectId && !(await deps.ownsProject(userId, projectId))) return null;
   return returnTo;
 }
 
@@ -104,9 +113,10 @@ export async function startConnect(request: Request, deps: InstagramFlowDeps): P
     const raw = new URL(request.url).searchParams.get("returnTo");
     const returnTo = parseReturnTo(raw);
     if (!returnTo) {
-      return apiError(400, "INVALID_INPUT", API_MESSAGES.INVALID_INPUT, requestId, { details: { issues: [{ path: "returnTo", message: "must be settings or publish:<projectId>" }] } });
+      return apiError(400, "INVALID_INPUT", API_MESSAGES.INVALID_INPUT, requestId, { details: { issues: [{ path: "returnTo", message: "must be settings, publish:<projectId> or page:<app page>" }] } });
     }
-    if (returnTo.kind === "publish" && !(await deps.ownsProject(userId, returnTo.projectId))) {
+    const projectId = returnProject(returnTo);
+    if (projectId && !(await deps.ownsProject(userId, projectId))) {
       return apiError(404, "NOT_FOUND", "We couldn't find that project.", requestId);
     }
     const back = returnPath(returnTo);

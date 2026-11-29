@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "mongodb";
 import { authorizeUrlFor, InstagramApiError, type InstagramApi, type InstagramProfile, type LongLivedToken, type ShortLivedToken } from "./meta-client";
 import { InstagramPublishError, type ContainerStatus, type InstagramPublisher, type RecentMedia } from "./publish-client";
+import { InstagramRefreshError, type InstagramTokenRefresher, type RefreshedToken } from "./refresh-client";
 
 // A stand-in for Instagram, ONLY for automated tests and the local e2e check (E2E_FAKE_INSTAGRAM=1,
 // switched on by provider.ts on a local test server only): ZERO calls to Meta. "Instagram's login
@@ -105,7 +106,7 @@ export function fakeAuthorizePage(callbackUrl: string, state: string): string {
 export const FAKE_INSTAGRAM_COLLECTION = "e2eFakeInstagram";
 type FakeDoc = {
   _id: string;
-  kind: "container" | "media" | "counter";
+  kind: "container" | "media" | "counter" | "refresh";
   igUserId?: string;
   caption?: string;
   checks?: number;
@@ -115,6 +116,7 @@ type FakeDoc = {
   permalink?: string;
   publishCalls?: number;
   count?: number;
+  mode?: FakeRefreshMode;
 };
 
 const scenarioOf = (caption: string) => /\[e2e:(slow|error|busy|lost|limit|dropped|droprefuse|notreadylost)\]/.exec(caption)?.[1] ?? "ok";
@@ -210,5 +212,38 @@ export class FakeInstagramPublisher implements InstagramPublisher {
     if (await this.outage(input.igUserId)) throw new InstagramPublishError("recent_media", "unavailable", 503, 2, null);
     const media = await this.docs.find({ kind: "media", igUserId: input.igUserId }).sort({ timestamp: -1 }).limit(25).toArray();
     return media.map((m) => ({ id: m._id.slice("media:".length), caption: m.caption ?? null, timestamp: m.timestamp ?? null, permalink: m.permalink ?? null }));
+  }
+}
+
+// ---------- F32: renewing the token (the stand-in for /refresh_access_token) ----------
+// What Instagram "does" is chosen by a document `{ _id: "refresh:<igUserId>", kind: "refresh", mode }`
+// that the e2e check adds (no document = ok):
+//   ok           a NEW token (`e2e-long.<kind>.<account>.<random>`), valid 60 days
+//   invalid      refused as an invalid / expired token (HTTP 400, OAuthException code 190)
+//   unavailable  Instagram is down (HTTP 500): nothing may change
+// Every call is counted in `refreshcalls:<igUserId>` (`count`), so the check can see whether Instagram was
+// asked at all. A token that isn't one of the stand-in's long-lived tokens is refused like a dead one.
+
+export type FakeRefreshMode = "ok" | "invalid" | "unavailable";
+export const fakeRefreshModeId = (igUserId: string) => `refresh:${igUserId}`;
+export const fakeRefreshCallsId = (igUserId: string) => `refreshcalls:${igUserId}`;
+const LONG_TOKEN = /^e2e-long\.(creator|business|personal|broken|nopublish)\.([a-z0-9_]{1,24})(?:\.[A-Za-z0-9_-]+)?$/;
+
+export class FakeTokenRefresher implements InstagramTokenRefresher {
+  constructor(private readonly db: Db) {}
+
+  private get docs() {
+    return this.db.collection<FakeDoc>(FAKE_INSTAGRAM_COLLECTION);
+  }
+
+  async refresh(accessToken: string): Promise<RefreshedToken> {
+    const match = LONG_TOKEN.exec(accessToken);
+    if (!match) throw new InstagramRefreshError("invalid", 400, 190, "OAuthException");
+    const igUserId = fakeIgUserId(match[2]!);
+    await this.docs.updateOne({ _id: fakeRefreshCallsId(igUserId) }, { $inc: { count: 1 }, $setOnInsert: { kind: "counter" } }, { upsert: true });
+    const mode = (await this.docs.findOne({ _id: fakeRefreshModeId(igUserId) }))?.mode ?? "ok";
+    if (mode === "invalid") throw new InstagramRefreshError("invalid", 400, 190, "OAuthException");
+    if (mode === "unavailable") throw new InstagramRefreshError("transient", 500, 2, null);
+    return { accessToken: `e2e-long.${match[1]}.${match[2]}.${randomBytes(6).toString("base64url")}`, expiresInSeconds: 60 * 24 * 60 * 60 };
   }
 }

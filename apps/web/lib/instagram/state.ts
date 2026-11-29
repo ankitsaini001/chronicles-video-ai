@@ -10,20 +10,31 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto"
 /** How long the creator has on Instagram's page. */
 export const STATE_TTL_SECONDS = 10 * 60;
 
-export type ReturnTo = { kind: "settings" } | { kind: "publish"; projectId: string };
+/**
+ * F32: `page` = back to the signed-in page the creator was on (the reconnect banner): only these fixed
+ * app pages, never another site. `projectId` is set for a project page (checked to be the user's own).
+ */
+export type ReturnTo = { kind: "settings" } | { kind: "publish"; projectId: string } | { kind: "page"; path: string; projectId: string | null };
 
 export type StatePayload = { s: string; n: string; r: string; e: number };
 
 const RETURN_TO = /^(settings|publish:[a-f0-9]{24})$/;
+const PAGE_PATH = /^\/(?:dashboard|projects\/new|projects\/([a-f0-9]{24})(?:\/(?:storyboard|video|publish))?)$/;
 
-/** `settings` or `publish:<projectId>` → ReturnTo; anything else → null. */
+/** `settings`, `publish:<projectId>` or `page:<app page path>` → ReturnTo; anything else → null. */
 export function parseReturnTo(value: string | null | undefined): ReturnTo | null {
   const text = value ?? "settings";
+  if (text.startsWith("page:")) {
+    const path = text.slice("page:".length);
+    const match = PAGE_PATH.exec(path);
+    return match ? { kind: "page", path, projectId: match[1] ?? null } : null;
+  }
   if (!RETURN_TO.test(text)) return null;
   return text === "settings" ? { kind: "settings" } : { kind: "publish", projectId: text.slice("publish:".length) };
 }
 
 export function formatReturnTo(returnTo: ReturnTo): string {
+  if (returnTo.kind === "page") return `page:${returnTo.path}`;
   return returnTo.kind === "settings" ? "settings" : `publish:${returnTo.projectId}`;
 }
 

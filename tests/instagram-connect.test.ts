@@ -575,8 +575,13 @@ describe("saveInstagramConnection: one transaction, one account per user both wa
 
   it("reconnect: replaces the user's own document (same id), revokedAt cleared", async () => {
     const old = existingDoc({ status: "revoked", revokedAt: NOW, accessToken: undefined });
-    const fake = fakeDb({ "instagramConnections.findOne": (f: any) => (f.ownerId?.$ne ? null : old), "instagramConnections.replaceOne": () => ({}), "auditLogs.insertOne": () => ({}) });
+    const fake = fakeDb({ "instagramConnections.findOne": (f: any) => (f.ownerId?.$ne ? null : old), "instagramConnections.replaceOne": () => ({}), "notifications.updateMany": () => ({}), "auditLogs.insertOne": () => ({}) });
     const doc = await saveInstagramConnection(fake.db, OWNER, toSave(), NOW);
+    // F32: connected again → the unread "Instagram needs reconnecting" notifications are marked read (same transaction).
+    const read = fake.calls.find((c) => c.name === "notifications.updateMany")!.args;
+    expect(read[0]).toEqual({ ownerId: OWNER, type: "instagram_reconnect", readAt: null });
+    expect(read[1]).toEqual({ $set: { readAt: NOW } });
+    expect(read[2]).toHaveProperty("session");
     expect(doc._id.equals(old._id)).toBe(true);
     const replaced = fake.calls.find((c) => c.name === "instagramConnections.replaceOne")!.args;
     expect(replaced[0]).toEqual({ _id: old._id, ownerId: OWNER });

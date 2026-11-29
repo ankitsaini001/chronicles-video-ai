@@ -252,6 +252,15 @@ function recordingDb(docs: { project: ProjectDocument; job: JobDocument }) {
             writes.push({ collection: name, filter, update });
             return { matchedCount: 1, modifiedCount: 1 };
           }
+          // F32: the job endings read the project's title from the update and write a notification.
+          if (method === "findOneAndUpdate") {
+            writes.push({ collection: name, filter, update });
+            return name === "projects" ? docs.project : null;
+          }
+          if (method === "insertMany") {
+            writes.push({ collection: name, filter: {}, update: { docs: filter } });
+            return {};
+          }
           throw new Error(`unexpected ${name}.${method}`);
         },
       },
@@ -272,6 +281,8 @@ describe("workers: a job of a switched-off language never reaches Gemini (queued
     expect(jobWrite?.update.$set).toMatchObject({ state: "failed", error: { code: "LANGUAGE_UNAVAILABLE", message: "Only English is available right now.", retryable: false } });
     expect(projectWrite?.update.$set).toMatchObject({ state: "plan_failed", activeJobId: null, lastError: { code: "LANGUAGE_UNAVAILABLE" } });
     expect(projectWrite?.update.$inc).toEqual({ stateVersion: 1 }); // no planRequestCount
+    // F32: the bell is told, in the same transaction.
+    expect(writes.find((w) => w.collection === "notifications")?.update.docs).toMatchObject([{ type: "storyboard_failed", projectId: PROJECT, ownerId: OWNER, readAt: null }]);
   });
 
   it("revise job start step: the job and the revision fail, the storyboard and state stay, activeJobId cleared", async () => {
@@ -282,7 +293,7 @@ describe("workers: a job of a switched-off language never reaches Gemini (queued
     project.activeJobId = job._id;
     const { db, writes } = recordingDb({ project, job });
     expect(await startReviseAttempt(db, { jobId: job._id.toHexString(), attempt: 1, now: NOW })).toBeNull();
-    expect(writes.map((w) => w.collection)).toEqual(["jobs", "revisions", "projects"]);
+    expect(writes.map((w) => w.collection)).toEqual(["jobs", "revisions", "projects", "notifications"]);
     expect(writes[0]!.update.$set).toMatchObject({ state: "failed", error: { code: "LANGUAGE_UNAVAILABLE", retryable: false } });
     expect(writes[1]!.update.$set).toMatchObject({ status: "failed" });
     expect(writes[2]!.update.$set).toEqual({ activeJobId: null, updatedAt: NOW });

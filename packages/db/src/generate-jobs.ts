@@ -3,6 +3,7 @@ import { type ClientSession, type Db, ObjectId } from "mongodb";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { isLanguageEnabled, languageUnavailableMessage } from "./languages";
 import { getJob, JOBS_COLLECTION, retryEventId, type JobDocument, type JobNeedsInput, type JobStage } from "./jobs";
+import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import { PLAN_VERSIONS_COLLECTION, type PlanVersionDocument, type StoredPlan } from "./plan-versions";
 import { assertLanguageEnabled, ProjectActionError, PROJECTS_COLLECTION, type ProjectDocument } from "./projects";
 import { RENDER_SCHEMA_VERSION, RENDERS_COLLECTION, latestReadyRenderOf, type RenderDocument } from "./renders";
@@ -849,6 +850,8 @@ export async function completeGenerateJob(db: Db, input: { jobId: ObjectId; atte
         { $set: { state: "video_ready", currentRenderId: render.renderId, activeJobId: null, lastError: null, updatedAt: now }, $inc: { stateVersion: 1 } },
         { session },
       );
+      // F32: the bell tells the creator (a video takes minutes; they may have left the page).
+      await notifyProject(db, session, { ownerId: job.ownerId, projectId: project._id, type: "video_ready", words: JOB_NOTIFICATIONS.video_ready, title: project.title, now });
       await jobs.updateOne(
         { _id: job._id, attempt: input.attempt, state: "running" },
         {
@@ -962,9 +965,14 @@ export async function endGenerateJob(
         projectSet = { state: "storyboard_ready", lastError: null };
       }
       await jobs.updateOne({ _id: job._id, attempt: job.attempt, state: job.state }, { $set: { ...set, render: null, finishedAt: now, updatedAt: now } }, { session });
-      await db
+      const project = await db
         .collection<ProjectDocument>(PROJECTS_COLLECTION)
-        .updateOne({ _id: job.projectId, activeJobId: job._id }, { $set: { ...projectSet, activeJobId: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session });
+        .findOneAndUpdate({ _id: job.projectId, activeJobId: job._id }, { $set: { ...projectSet, activeJobId: null, updatedAt: now }, $inc: { stateVersion: 1 } }, { session, projection: { title: 1 } });
+      // F32: a failed video (or one whose storyboard must change) is news; a cancel was the creator's own click.
+      if (project && input.outcome !== "cancelled") {
+        const failedWords = input.outcome === "failed" ? JOB_NOTIFICATIONS.video_failed : JOB_NOTIFICATIONS.video_needs_change;
+        await notifyProject(db, session, { ownerId: job.ownerId, projectId: job.projectId, type: "video_failed", words: failedWords, title: project.title, now });
+      }
       await releaseSpeechClaims(db, { ownerId: job.ownerId, jobId: job._id, now }, session);
       ended = true;
     });

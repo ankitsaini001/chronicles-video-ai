@@ -748,6 +748,8 @@ describe("one render queue for videos and caption fixes, and its stuck-job rule"
       "jobs.findOne": (f: any) => (f.type?.$in ? null : job),
       "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
       "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
+      "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void writes.push(u),
+      "notifications.insertMany": () => ({}),
     });
     await checkStuckJob(db, job, NOW);
     expect(writes[0].$set).toMatchObject({ state: "failed", error: { code: "INTERNAL", retryable: true } });
@@ -758,7 +760,7 @@ describe("one render queue for videos and caption fixes, and its stuck-job rule"
   it("Cancel pressed but the worker is gone → cancelled after a minute; the previous video stays", async () => {
     const job = captionJob({ state: "running", cancelRequestedAt: minutes(2), updatedAt: minutes(2) });
     const writes: any[] = [];
-    const { db } = fakeDb({ "jobs.findOne": () => job, "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u) });
+    const { db } = fakeDb({ "jobs.findOne": () => job, "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void writes.push(u), "notifications.insertMany": () => ({}) });
     await checkStuckJob(db, job, NOW);
     expect(writes[0].$set).toMatchObject({ state: "cancelled", error: { code: "CANCELLED" } });
     expect(writes[1].$set).toMatchObject({ state: "video_ready" });
@@ -768,7 +770,7 @@ describe("one render queue for videos and caption fixes, and its stuck-job rule"
     for (const outcome of ["failed", "cancelled"] as const) {
       const job = captionJob({ state: "running" });
       const writes: any[] = [];
-      const fake = fakeDb({ "jobs.findOne": () => job, "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u) });
+      const fake = fakeDb({ "jobs.findOne": () => job, "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u), "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void writes.push(u), "notifications.insertMany": () => ({}) });
       expect(await endCaptionJob(fake.db, { jobId: job._id, attempt: 1, outcome, ...(outcome === "failed" ? { code: "RENDER_FAILED" as const } : {}), now: NOW })).toBe(true);
       expect(writes[1].$set).toMatchObject({ state: "video_ready", activeJobId: null });
       expect(fake.names().some((n) => n.startsWith("speechArtifacts") || n.startsWith("usageCounters"))).toBe(false);
@@ -805,6 +807,8 @@ describe("Try again (E2), allowedActions and the card", () => {
       "jobs.findOne": () => job,
       "projects.findOne": () => projectDoc(),
       "projects.updateOne": (_f: unknown, u: unknown) => (writes.push(u), { matchedCount: 1 }),
+      "projects.findOneAndUpdate": (_f: unknown, u: unknown) => (writes.push(u), { matchedCount: 1 }),
+      "notifications.insertMany": () => ({}),
       "jobs.findOneAndUpdate": (_f: unknown, u: any) => ({ ...job, ...u.$set }),
     });
     const retried = await retryCaptionJob(ok.db, { ownerId: OWNER.toHexString(), jobId: job._id.toHexString(), respond: () => ({ status: 202, body: {} }), now: NOW });

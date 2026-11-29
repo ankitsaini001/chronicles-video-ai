@@ -1,4 +1,4 @@
-import { getDb, getInstagramConnection, readDbConfig, readUsageCount, USAGE_LIMITS, usagePeriods, type InstagramConnectionDocument, type UsageKind } from "@bytereel/db";
+import { countUnreadNotifications, getDb, getInstagramConnection, readDbConfig, readUsageCount, USAGE_LIMITS, usagePeriods, type InstagramConnectionDocument, type UsageKind } from "@bytereel/db";
 import type { SessionUser } from "../auth/session";
 import { meInstagram } from "../instagram/connection";
 
@@ -11,7 +11,7 @@ import { meInstagram } from "../instagram/connection";
 //   F12, videos today and voice characters this month since F23 (counted when a video starts)
 // - instagram: real since F28 (the `instagramConnections` status and username; `not_connected`
 //   without a connection or after Disconnect)
-// - unreadNotifications: 0 until F32 (notifications)
+// - unreadNotifications: real since F32 (unread `notifications`; the bell's dot)
 // - maintenance: off until the `settings` document exists (F27/F36)
 
 export type Usage = { used: number; limit: number; resetsAt: string | null };
@@ -43,7 +43,16 @@ const readUsage: UsageReader = (user, now, kind) => {
 };
 
 /** Reads this user's Instagram connection (the real one reads `instagramConnections`). */
-export type InstagramReader = (userId: string) => Promise<Pick<InstagramConnectionDocument, "status" | "username"> | null>;
+export type InstagramReader = (userId: string) => Promise<(Pick<InstagramConnectionDocument, "status" | "username"> & { tokenExpiresAt?: Date }) | null>;
+
+/** Counts this user's unread notifications (the real one reads `notifications`; F32). */
+export type UnreadReader = (userId: string) => Promise<number>;
+
+const readUnread: UnreadReader = (userId) => {
+  const settings = readDbConfig(process.env);
+  if (!settings.ok) throw new Error(settings.problems.join(" "));
+  return countUnreadNotifications(getDb(settings.config), userId);
+};
 
 const readInstagram: InstagramReader = (userId) => {
   const settings = readDbConfig(process.env);
@@ -66,8 +75,8 @@ export async function getUsage(user: Pick<SessionUser, "id" | "timezone">, now: 
  * B1 for the signed-in user. Built field by field from the safe session user, so the
  * login-protection fields (failedLoginCount, lockedUntil, lastLoginAt) can never appear.
  */
-export async function getMe(user: SessionUser, now: Date = new Date(), read?: UsageReader, instagram: InstagramReader = readInstagram): Promise<Me> {
-  const [usage, connection] = await Promise.all([getUsage(user, now, read), instagram(user.id)]);
+export async function getMe(user: SessionUser, now: Date = new Date(), read?: UsageReader, instagram: InstagramReader = readInstagram, unread: UnreadReader = readUnread): Promise<Me> {
+  const [usage, connection, unreadNotifications] = await Promise.all([getUsage(user, now, read), instagram(user.id), unread(user.id)]);
   return {
     id: user.id,
     name: user.name,
@@ -78,8 +87,8 @@ export async function getMe(user: SessionUser, now: Date = new Date(), read?: Us
     defaultVoiceGender: user.defaultVoiceGender,
     createdAt: user.createdAt,
     usage,
-    instagram: meInstagram(connection),
-    unreadNotifications: 0,
+    instagram: meInstagram(connection, now),
+    unreadNotifications,
     maintenance: { active: false, message: null },
   };
 }

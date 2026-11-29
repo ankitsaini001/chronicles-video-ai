@@ -38,6 +38,15 @@ export const POST_PUBLISH_REQUESTED = "post.publish.requested";
 export const JOB_CANCELLED = "job.cancelled";
 
 /**
+ * F32: renew the Instagram tokens now (the daily `refresh-instagram-tokens` job's second trigger: the
+ * automated test and the Inngest Dev Server's "Send event" can run it without waiting a day). No data.
+ */
+export const INSTAGRAM_TOKENS_REFRESH_REQUESTED = "instagram.tokens.refresh.requested";
+
+/** F32: when the daily token renewal runs: 10:30 AM India time (a time the founder's computer is usually on; any time works on the server). */
+export const INSTAGRAM_TOKENS_REFRESH_CRON = "TZ=Asia/Kolkata 30 10 * * *";
+
+/**
  * Only ONE video job step runs at a time across the whole app (F23, founder 2026-11-15), shared by
  * `generate-video` and `fix-captions` (F25: a caption fix re-renders the video): renders run
  * on this computer, and one render at a time keeps the machine (and the founder's dev server)

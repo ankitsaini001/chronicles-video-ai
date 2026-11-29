@@ -1,9 +1,10 @@
 import { readDbConfig } from "@bytereel/db";
 import type { Db } from "mongodb";
 import { readInstagramConfig } from "./config";
-import { FakeInstagramApi, FakeInstagramPublisher } from "./fake-instagram";
+import { FakeInstagramApi, FakeInstagramPublisher, FakeTokenRefresher } from "./fake-instagram";
 import { MetaInstagramApi, type InstagramApi } from "./meta-client";
 import { MetaInstagramPublisher, type InstagramPublisher } from "./publish-client";
+import { MetaTokenRefresher, type InstagramTokenRefresher } from "./refresh-client";
 
 // Which Instagram G2/G3 talk to (F28, server only): the real one (INSTAGRAM_APP_ID,
 // INSTAGRAM_APP_SECRET, the redirect address), or the stand-in when E2E_FAKE_INSTAGRAM=1.
@@ -60,4 +61,18 @@ export function instagramPublisherFromEnv(db: Db, env: NodeJS.ProcessEnv = proce
   if (env[FAKE_INSTAGRAM_ENV] === "1") return { ok: true, fake: true, publisher: new FakeInstagramPublisher(db) };
   if (databaseName(env) === TEST_DB) return { ok: false, problems: [`The real Instagram is never used with MONGODB_DB=${TEST_DB}. Set ${FAKE_INSTAGRAM_ENV}=1 for tests.`] };
   return { ok: true, fake: false, publisher: new MetaInstagramPublisher() };
+}
+
+export type InstagramRefresherResult = { ok: true; refresher: InstagramTokenRefresher; fake: boolean } | { ok: false; problems: string[] };
+
+/**
+ * F32: who renews the token. The real Instagram (no app id or secret needed), or the stand-in when
+ * E2E_FAKE_INSTAGRAM=1 (same rules as above). The real one is refused on bytereel_test.
+ */
+export function instagramRefresherFromEnv(db: Db, env: NodeJS.ProcessEnv = process.env): InstagramRefresherResult {
+  const problem = fakeInstagramProblem(env);
+  if (problem) return { ok: false, problems: [problem] };
+  if (env[FAKE_INSTAGRAM_ENV] === "1") return { ok: true, fake: true, refresher: new FakeTokenRefresher(db) };
+  if (databaseName(env) === TEST_DB) return { ok: false, problems: [`The real Instagram is never used with MONGODB_DB=${TEST_DB}. Set ${FAKE_INSTAGRAM_ENV}=1 for tests.`] };
+  return { ok: true, fake: false, refresher: new MetaTokenRefresher() };
 }

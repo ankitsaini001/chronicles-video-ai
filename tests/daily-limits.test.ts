@@ -396,11 +396,13 @@ describe("a video job stopped by a voice limit fails with the same sentence (end
       "usageCounters.findOne": () => ({ count: input.used ?? 0 }),
       "jobs.updateOne": () => ({ matchedCount: 1 }),
       "projects.updateOne": () => ({ matchedCount: 1 }),
+      "projects.findOneAndUpdate": () => ({ matchedCount: 1 }),
+      "notifications.insertMany": () => ({}),
       "speechArtifacts.updateMany": () => ({}),
     });
     expect(await endGenerateJob(fake.db, { jobId: job._id, attempt: 1, outcome: "failed", code: input.code, stage: "speech", detail: "fixed line", ...(input.needed !== undefined ? { needed: input.needed } : {}), now: NOW })).toBe(true);
     const jobSet = fake.calls.find((c) => c.name === "jobs.updateOne")!.args[1].$set;
-    const projectSet = fake.calls.find((c) => c.name === "projects.updateOne")!.args[1].$set;
+    const projectSet = fake.calls.find((c) => c.name === "projects.findOneAndUpdate")!.args[1].$set;
     return { job: jobSet, project: projectSet };
   };
 

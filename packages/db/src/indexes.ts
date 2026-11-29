@@ -15,7 +15,7 @@ export interface IndexDefinition {
   keys: IndexSpecification;
   options: Omit<CreateIndexesOptions, "name">;
   /** Feature that creates it (docs/features). */
-  feature: "F07" | "F08" | "F12" | "F14" | "F15" | "F18" | "F20" | "F21" | "F23" | "F28" | "F30";
+  feature: "F07" | "F08" | "F12" | "F14" | "F15" | "F18" | "F20" | "F21" | "F23" | "F28" | "F30" | "F32";
   /** Why it exists, in plain words (shown by `npm run db -- indexes`). */
   why: string;
 }
@@ -82,6 +82,9 @@ export const INDEXES: readonly IndexDefinition[] = [
   { collection: "posts", name: "state_scheduledAt", keys: { state: 1, scheduledAt: 1 }, options: {}, feature: "F30", why: "Find scheduled posts that are due (F31)" },
   { collection: "publishAttempts", name: "postId", keys: { postId: 1 }, options: {}, feature: "F30", why: "A post's calls to Instagram; Meta data deletion" },
   { collection: "notifications", name: "ownerId_createdAt", keys: { ownerId: 1, createdAt: -1 }, options: {}, feature: "F30", why: "The notifications list, newest first (the bell comes in F32)" },
+  // F32. The founder applies it (`npm run db -- indexes --feature F32 --apply`): 30 days = 2,592,000 s
+  // (NOTIFICATION_RETENTION_SECONDS; a test keeps them equal). Unread ones are deleted too.
+  { collection: "notifications", name: "createdAt_ttl", keys: { createdAt: 1 }, options: { expireAfterSeconds: 2_592_000 }, feature: "F32", why: "Notifications delete themselves after 30 days" },
 ];
 
 /** Features that have indexes in the list (for checking command-line input). */

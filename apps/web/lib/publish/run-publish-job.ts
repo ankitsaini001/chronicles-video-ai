@@ -83,6 +83,11 @@ export interface PublishJobDeps {
   videoUrl: (mp4Key: string) => Promise<string>;
   /** Waits (ms). Production: about 10 s before the first check, then 20 s; the stand-in: 1 s. */
   delays: PublishDelays;
+  /**
+   * F32: renew the approved connection's token when it has fewer than 10 days left (its own step, right
+   * after `start`). Never throws for Instagram problems; returns what happened (for the run's log).
+   */
+  renewToken?: (input: { jobId: string; attempt: number }) => Promise<string>;
   now?: () => Date;
   log?: (level: "info" | "warn" | "error", message: string) => void;
 }
@@ -188,6 +193,20 @@ export async function runPublishJob(input: { event: { jobId: string; attempt: nu
     const failure: PublishFailure = meaning === "limit" ? "limit" : meaning === "token" ? "token_expired" : meaning === "unreachable" ? "video_unreachable" : "rejected";
     return end(failure, stage, error.message);
   };
+
+  // F32 renew-token: a token close to its end is renewed first (an `expired` result fails the re-check below).
+  if (deps.renewToken) {
+    const renew = deps.renewToken;
+    const renewed = await step.run("renew-token", async () => {
+      try {
+        return await renew({ jobId: event.jobId, attempt });
+      } catch (error) {
+        log("warn", `${label}: token renewal check failed: ${error instanceof Error ? error.name : "unknown error"}; going on.`);
+        return "error";
+      }
+    });
+    if (renewed !== "not_due" && renewed !== "skipped") log("info", `${label}: token renewal: ${renewed}.`);
+  }
 
   // approve: the full re-check before anything is sent.
   const approval = await step.run("approve", async (): Promise<StepAnswer> => {

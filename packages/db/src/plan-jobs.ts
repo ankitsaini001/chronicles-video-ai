@@ -1,6 +1,7 @@
 import { type Db, ObjectId } from "mongodb";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { isLanguageEnabled } from "./languages";
+import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import {
   canRetryPlanJob,
   getJob,
@@ -251,6 +252,8 @@ export async function completePlanJob(db: Db, input: { jobId: ObjectId; attempt:
         { $set: { state: "storyboard_ready", title: topic, currentPlanVersionId: versionId, activeJobId: null, lastError: null, updatedAt: now }, $inc: { stateVersion: 1 } },
         { session },
       );
+      // F32: the bell tells the creator (they may have left the page).
+      await notifyProject(db, session, { ownerId: job.ownerId, projectId: project._id, type: "storyboard_ready", words: JOB_NOTIFICATIONS.storyboard_ready, title: topic, now });
       const planStage = job.stages[0]!;
       await db.collection<JobDocument>(JOBS_COLLECTION).updateOne(
         { _id: job._id, attempt: input.attempt, state: "running" },
@@ -322,11 +325,13 @@ export async function failPlanJob(
         },
         { session },
       );
-      await db.collection<ProjectDocument>(PROJECTS_COLLECTION).updateOne(
+      const project = await db.collection<ProjectDocument>(PROJECTS_COLLECTION).findOneAndUpdate(
         { _id: job.projectId, activeJobId: job._id },
         { $set: { state: "plan_failed", lastError: { code: input.code, message, at: now }, activeJobId: null, updatedAt: now }, $inc: { stateVersion: 1 } },
-        { session },
+        { session, projection: { title: 1 } },
       );
+      // F32: only when the project was still waiting for this job (else nothing changed for the creator).
+      if (project) await notifyProject(db, session, { ownerId: job.ownerId, projectId: job.projectId, type: "storyboard_failed", words: JOB_NOTIFICATIONS.storyboard_failed, title: project.title, now });
       failed = true;
     });
   } finally {

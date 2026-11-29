@@ -20,6 +20,7 @@ import { isStorageKey } from "@bytereel/storage";
 import type { Inngest } from "inngest";
 import { z } from "zod";
 import { instagramPublisherFromEnv, isFakeInstagram } from "@/lib/instagram/provider";
+import { renewForPublishJob } from "@/lib/instagram/renewal-server";
 import { FAKE_DELAYS, REAL_DELAYS, runPublishJob, type PublishJobStore } from "@/lib/publish/run-publish-job";
 import { connectionToken } from "@/lib/publish/token";
 import { storageFromEnv } from "@/lib/video/storage";
@@ -39,6 +40,8 @@ import { JOB_CANCELLED, POST_PUBLISH_REQUESTED } from "../client";
 // - F31: a scheduled post's run sleeps until its time (step.sleepUntil, at most 7 days: Inngest's free
 //   plan limit), so `finish` allows 8 days. `cancelOn` job.cancelled (H5 sends it) stops a sleeping run
 //   early; that is only tidiness: the wake step changes nothing unless the post is still `scheduled`.
+// - F32: a `renew-token` step after `start` renews the approved connection's token when it has fewer
+//   than 10 days left (lib/instagram/token-renewal.ts, shared with the daily job).
 
 const EventData = z.object({
   jobId: z.string().regex(/^[0-9a-f]{24}$/),
@@ -110,6 +113,8 @@ export function createPublishPostFunction(inngest: Inngest) {
           token: connectionToken,
           videoUrl,
           delays: isFakeInstagram(process.env) ? FAKE_DELAYS : REAL_DELAYS,
+          // F32: a token with fewer than 10 days left is renewed before posting.
+          renewToken: (input) => renewForPublishJob(db, input),
         },
       );
       return { outcome };

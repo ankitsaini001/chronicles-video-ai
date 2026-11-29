@@ -144,9 +144,10 @@ describe("B1 getMe", () => {
   const now = new Date("2026-11-13T10:00:00.000Z");
   const none = async () => 0;
   const noInstagram = async () => null;
+  const noUnread = async () => 0;
 
   it("matches the API.md Me shape with zero usage and documented limits", async () => {
-    expect(await getMe(user, now, none, noInstagram)).toEqual({
+    expect(await getMe(user, now, none, noInstagram, noUnread)).toEqual({
       id: user.id,
       name: "Ananya Iyer",
       email: "ananya.iyer@example.in",
@@ -168,14 +169,14 @@ describe("B1 getMe", () => {
 
   it("never carries login-protection fields, even if the input object had them", async () => {
     const leaky = { ...user, failedLoginCount: 4, lockedUntil: new Date(), lastLoginAt: new Date(), status: "active" } as SessionUser;
-    const me = await getMe(leaky, now, none, noInstagram);
+    const me = await getMe(leaky, now, none, noInstagram, noUnread);
     const json = JSON.stringify(me);
     for (const field of ["failedLoginCount", "lockedUntil", "lastLoginAt"]) expect(json).not.toContain(field);
     expect(Object.keys(me)).not.toContain("status");
   });
 
   it("the shell pill and B1 use the same numbers", async () => {
-    const me = await getMe(user, now, none, noInstagram);
+    const me = await getMe(user, now, none, noInstagram, noUnread);
     expect((await getUsage(user, now, none)).videosToday).toEqual(me.usage.videosToday);
   });
 
@@ -184,15 +185,26 @@ describe("B1 getMe", () => {
     const me = await getMe(user, now, async (u, at, kind) => {
       seen.push({ id: u.id, timezone: u.timezone, now: at, kind });
       return kind === "projects" ? 2 : 0;
-    }, noInstagram);
+    }, noInstagram, noUnread);
     expect(me.usage.projectsToday).toEqual({ used: 2, limit: 5, resetsAt: "2026-11-13T18:30:00.000Z" });
     expect(seen).toContainEqual({ id: user.id, timezone: "Asia/Kolkata", now, kind: "projects" });
   });
 
   it("videos today and voice characters this month are the real counts (F23: the header pill no longer stays at 0)", async () => {
     const counts: Record<string, number> = { videos: 1, projects: 2, voiceChars: 965 };
-    const me = await getMe(user, now, async (_u, _at, kind) => counts[kind] ?? 0, noInstagram);
+    const me = await getMe(user, now, async (_u, _at, kind) => counts[kind] ?? 0, noInstagram, noUnread);
     expect(me.usage.videosToday).toEqual({ used: 1, limit: 3, resetsAt: "2026-11-13T18:30:00.000Z" });
     expect(me.usage.voiceCharactersThisMonth).toEqual({ used: 965, limit: 3000, resetsAt: "2026-11-30T18:30:00.000Z" });
+  });
+
+  it("F32: unreadNotifications is this user's unread count; a token past its end reads expired", async () => {
+    const asked: string[] = [];
+    const me = await getMe(user, now, none, noInstagram, async (id) => (asked.push(id), 3));
+    expect(me.unreadNotifications).toBe(3);
+    expect(asked).toEqual([user.id]);
+    const ended = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() - 1) }), noUnread);
+    expect(ended.instagram).toEqual({ status: "expired", username: "e2e_tester" });
+    const fine = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() + 1000) }), noUnread);
+    expect(fine.instagram).toEqual({ status: "active", username: "e2e_tester" });
   });
 });

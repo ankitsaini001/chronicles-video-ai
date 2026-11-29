@@ -1,5 +1,6 @@
 import { type Db, ObjectId } from "mongodb";
 import { AUDIT_LOGS_COLLECTION } from "./collections";
+import { NOTIFICATIONS_COLLECTION } from "./notifications";
 import { hasPostInFlight, invalidateOpenPosts } from "./post-approval";
 import type { EncryptedToken } from "./token-crypto";
 
@@ -182,6 +183,10 @@ async function saveOnce(db: Db, owner: ObjectId, input: InstagramConnectionToSav
       // F30: another Instagram account than before → posts approved for the old one can't publish.
       if (existing && existing.igUserId !== input.igUserId) {
         await invalidateOpenPosts(db, session, { ownerId: owner, reason: "instagram_account_changed", now });
+      }
+      // F32: connected again → the "Instagram needs reconnecting" notifications are done with.
+      if (existing && existing.status !== "active") {
+        await db.collection(NOTIFICATIONS_COLLECTION).updateMany({ ownerId: owner, type: "instagram_reconnect", readAt: null }, { $set: { readAt: now } }, { session });
       }
       await db.collection(AUDIT_LOGS_COLLECTION).insertOne(
         {

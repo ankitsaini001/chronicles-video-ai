@@ -475,14 +475,37 @@ export {
   type TokenKeysResult,
 } from "./token-crypto";
 export {
+  countUnreadNotifications,
   insertNotifications,
+  INSTAGRAM_RECONNECT_NOTIFICATION,
+  InvalidNotificationCursorError,
+  JOB_NOTIFICATIONS,
+  listNotifications,
+  markNotificationsRead,
   newNotification,
+  notificationIcon,
+  notifyProject,
+  NOTIFICATION_RETENTION_SECONDS,
   NOTIFICATION_SCHEMA_VERSION,
+  NOTIFICATION_TYPES,
   NOTIFICATIONS_COLLECTION,
   POST_NOTIFICATIONS,
+  toNotificationResource,
   type NotificationDocument,
+  type NotificationIcon,
+  type NotificationPage,
+  type NotificationResource,
   type NotificationType,
 } from "./notifications";
+export {
+  findConnectionsDueForRenewal,
+  getConnectionForRenewal,
+  isRenewalDue,
+  markConnectionExpired,
+  RENEWAL_RULES,
+  saveRenewedToken,
+  type ExpiryReason,
+} from "./instagram-token-renewal";
 export {
   cancelOpenPosts,
   cancelWaitingPublishJobs,

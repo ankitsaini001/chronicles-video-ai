@@ -64,6 +64,8 @@ export const API_RATE_LIMITS = {
   captionDraftPerUser: { name: "caption-draft", limit: 60, windowSeconds: 60 },
   /** H2 publish / schedule, H5 cancel, H6 retry: 10 per hour, one shared counter (F30). */
   publishPerUser: { name: "publish", limit: 10, windowSeconds: 60 * 60 },
+  /** B6 mark notifications read: 30 per minute, its own counter (F32; API.md §10.3 "B2, B3, B6"). */
+  markNotificationsReadPerUser: { name: "notifications-read", limit: 30, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export interface RateLimitDocument {

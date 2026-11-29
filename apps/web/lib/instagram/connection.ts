@@ -31,8 +31,21 @@ export async function disconnectConnection(store: ConnectionStore, userId: strin
   return { connection: toInstagramConnectionResource(doc) };
 }
 
-/** B1 `instagram`: the status and username; `not_connected` without a connection or after disconnecting. */
-export function meInstagram(doc: Pick<InstagramConnectionDocument, "status" | "username"> | null): { status: "not_connected" | "active" | "expired" | "error"; username: string | null } {
+/**
+ * B1 `instagram`: the status and username; `not_connected` without a connection or after disconnecting.
+ * F32: an `active` connection whose token end has passed reads `expired` at once (the daily job marks it
+ * in the database and notifies; the reconnect banner doesn't wait for that).
+ */
+export function meInstagram(
+  doc: (Pick<InstagramConnectionDocument, "status" | "username"> & { tokenExpiresAt?: Date }) | null,
+  now: Date = new Date(),
+): { status: "not_connected" | "active" | "expired" | "error"; username: string | null } {
   if (!doc || doc.status === "revoked") return { status: "not_connected", username: null };
+  if (doc.status === "active" && doc.tokenExpiresAt && doc.tokenExpiresAt.getTime() <= now.getTime()) return { status: "expired", username: doc.username };
   return { status: doc.status, username: doc.username };
+}
+
+/** F32: does the creator need to reconnect Instagram (the banner on every signed-in page)? */
+export function needsReconnect(instagram: { status: string }): boolean {
+  return instagram.status === "expired" || instagram.status === "error";
 }

@@ -9,6 +9,7 @@ import {
   getMongoClient,
   INDEXES,
   indexesForFeatures,
+  NOTIFICATION_RETENTION_SECONDS,
   readDbConfig,
   redactConnectionString,
 } from "@bytereel/db";
@@ -156,10 +157,16 @@ describe("index list", () => {
     const find = (c: string, n: string) => INDEXES.find((i) => i.collection === c && i.name === n);
     expect(find("user", "email_unique")?.options.unique).toBe(true);
     expect(find("session", "token_unique")?.options.unique).toBe(true);
-    // Expiry indexes delete at `expiresAt` (0 s); click records live 24 hours after createdAt (API.md §6).
+    // Expiry indexes delete at `expiresAt` (0 s); click records live 24 hours after createdAt (API.md §6);
+    // notifications 30 days after createdAt (F32).
+    const ttl: Record<string, number> = { idempotencyKeys: 86400, notifications: NOTIFICATION_RETENTION_SECONDS };
     for (const i of INDEXES.filter((x) => x.name.endsWith("_ttl"))) {
-      expect(i.options.expireAfterSeconds).toBe(i.collection === "idempotencyKeys" ? 86400 : 0);
+      expect(i.options.expireAfterSeconds).toBe(ttl[i.collection] ?? 0);
     }
+    expect(NOTIFICATION_RETENTION_SECONDS).toBe(30 * 24 * 60 * 60);
+    expect(indexesForFeatures(["F32"]).map((i) => `${i.collection}.${i.name} ${JSON.stringify(i.keys)} ${JSON.stringify(i.options)}`)).toEqual([
+      'notifications.createdAt_ttl {"createdAt":1} {"expireAfterSeconds":2592000}',
+    ]);
   });
 
   it("has the F12 indexes (DATABASE.md §8: projects, idempotencyKeys, usageCounters)", () => {
