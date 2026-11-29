@@ -423,3 +423,27 @@ describe("the publish job renews first; the banner and its way back", () => {
     }
   });
 });
+
+describe("the bell's helpers", () => {
+  it("relative times", async () => {
+    const { relativeTime, newCountLabel } = await import("../apps/web/lib/notifications/view");
+    const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+    expect(relativeTime(ago(10_000), NOW)).toBe("just now");
+    expect(relativeTime(ago(2 * 60_000), NOW)).toBe("2 min ago");
+    expect(relativeTime(ago(3 * 60 * 60_000), NOW)).toBe("3 h ago");
+    expect(relativeTime(ago(DAY + 1000), NOW)).toBe("Yesterday");
+    expect(relativeTime(ago(4 * DAY), NOW)).toBe("4 days ago");
+    expect(newCountLabel(3)).toBe("3 new");
+    expect(newCountLabel(120)).toBe("99+ new");
+  });
+  it("Reconnect Instagram comes back to the app page it was pressed on (else My videos)", async () => {
+    const { reconnectHref } = await import("../apps/web/lib/notifications/view");
+    const id = new ObjectId().toHexString();
+    expect(reconnectHref(`/projects/${id}/video`)).toBe(`/api/v1/instagram/connect?returnTo=page%3A%2Fprojects%2F${id}%2Fvideo`);
+    expect(reconnectHref("/dashboard")).toBe("/api/v1/instagram/connect?returnTo=page%3A%2Fdashboard");
+    expect(reconnectHref("/styleguide")).toBe("/api/v1/instagram/connect?returnTo=settings");
+    expect(reconnectHref(null)).toBe("/api/v1/instagram/connect?returnTo=settings");
+    // Whatever the helper builds, G2 accepts it.
+    expect(parseReturnTo(decodeURIComponent(reconnectHref(`/projects/${id}`).split("returnTo=")[1]!))).not.toBeNull();
+  });
+});
