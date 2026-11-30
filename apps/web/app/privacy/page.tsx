@@ -3,12 +3,12 @@ import Link from "next/link";
 import { LegalPage, LegalSection } from "@/components/legal/LegalPage";
 import { SITE } from "@/lib/site";
 
-// Privacy Policy (F37 part 1, founder 2026-11-25). Plain English, honest about the services we use.
-// "#delete-your-data" is the Data Deletion Instructions link for the Meta app settings until the
-// automatic deletion callback (F37 part 2) exists. To be read by someone who knows India's DPDP
-// Act before the public launch.
+// Privacy Policy (F37 part 1, founder 2026-11-25; updated for F33 Settings, founder 2026-11-29).
+// Plain English, honest about the services we use. "#delete-your-data" is the Data Deletion
+// Instructions link for the Meta app settings until the automatic deletion callback (F37 part 2)
+// exists. To be read by someone who knows India's DPDP Act before the public launch.
 
-const UPDATED = "25 November 2026";
+const UPDATED = "29 November 2026";
 const { operator } = SITE;
 const place = `${operator.city}, ${operator.state}, ${operator.country}`;
 
@@ -132,9 +132,9 @@ export default function PrivacyPage() {
             them, you approve again.
           </li>
           <li>
-            You can disconnect at any time on the Publish step (and in Settings, once available). Disconnecting
-            deletes the access key straight away. You can also remove {SITE.name} in Instagram under Settings →
-            Website permissions → Apps and websites.
+            You can disconnect at any time in Settings or on the Publish step. Disconnecting deletes the access key
+            straight away. You can also remove {SITE.name} in Instagram under Settings → Website permissions → Apps
+            and websites.
           </li>
         </ul>
       </LegalSection>
@@ -144,7 +144,8 @@ export default function PrivacyPage() {
           <li>Your account and your projects: while your account is open.</li>
           <li>Your Instagram access key: until you disconnect, or about 60 days after it was last renewed.</li>
           <li>
-            After you ask to delete your account: everything is erased <strong>30 days</strong> later (section 7).
+            After you ask to delete your account: everything is erased <strong>about 30 days</strong> later (section
+            7).
           </li>
           <li>
             Anonymous usage statistics (for example &quot;a video was made on this day&quot;), with nothing that
@@ -155,8 +156,8 @@ export default function PrivacyPage() {
 
       <LegalSection id="delete-your-data" title="7. How to delete your data">
         <p>
-          <strong>To delete your account and all your data</strong>, email <Email /> from the email address of your
-          account with the subject &quot;Delete my account&quot;. (A Delete account button in Settings is coming.)
+          <strong>To delete your account and all your data</strong>, use <strong>Settings → Delete account</strong>,
+          or email <Email /> from the email address of your account with the subject &quot;Delete my account&quot;.
         </p>
         <ul>
           <li>
@@ -168,14 +169,14 @@ export default function PrivacyPage() {
             us within those 30 days to restore your account.
           </li>
           <li>
-            After 30 days, your account, projects, storyboards, audio, videos and records are erased. Only anonymous
-            usage statistics remain.
+            After about 30 days, your account, projects, storyboards, audio, videos and records are erased. Only
+            anonymous usage statistics remain.
           </li>
           <li>Posts already published on Instagram stay there; delete them in the Instagram app if you want.</li>
         </ul>
         <p>
-          <strong>To delete only your Instagram data</strong>, disconnect Instagram on the Publish step, or remove{" "}
-          {SITE.name} in Instagram under Settings → Website permissions → Apps and websites.
+          <strong>To delete only your Instagram data</strong>, disconnect Instagram in Settings or on the Publish
+          step, or remove {SITE.name} in Instagram under Settings → Website permissions → Apps and websites.
         </p>
       </LegalSection>
 
