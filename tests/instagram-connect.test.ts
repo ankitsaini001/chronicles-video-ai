@@ -6,6 +6,7 @@ import {
   encryptToken,
   InstagramAccountInUseError,
   InstagramBusyError,
+  InstagramUserNotActiveError,
   readTokenKeys,
   saveInstagramConnection,
   tokenAad,
@@ -520,7 +521,8 @@ function fakeDb(handlers: Record<string, (...args: any[]) => unknown>) {
         get: (_t, method: string) => (...args: any[]) => {
           const key = `${name}.${method}`;
           calls.push({ name: key, args });
-          const handler = handlers[key];
+          // F33 SHOULD 2: saving reads the user's status first; an active user unless a test says otherwise.
+          const handler = handlers[key] ?? (key === "user.findOne" ? () => ({ status: "active" }) : undefined);
           if (!handler) throw new Error(`unexpected ${key}`);
           // `find` returns a cursor right away (its `.toArray()` is the async part).
           if (method === "find") return handler(...args);
@@ -560,12 +562,27 @@ const existingDoc = (overrides: { [K in keyof InstagramConnectionDocument]?: Ins
 });
 
 describe("saveInstagramConnection: one transaction, one account per user both ways", () => {
+  it.each(["deleting", "suspended", null])("F33 SHOULD 2: a user who is %s by then → InstagramUserNotActiveError, nothing read or written after it", async (status) => {
+    const fake = fakeDb({ "user.findOne": () => (status === null ? null : { status }) });
+    await expect(saveInstagramConnection(fake.db, OWNER.toHexString(), toSave(), NOW)).rejects.toBeInstanceOf(InstagramUserNotActiveError);
+    expect(fake.names()).toEqual(["user.findOne"]);
+  });
+
+  it("F33 SHOULD 2: G3 then goes back to the log in page; the token is dropped", async () => {
+    const f = flow({ save: async () => Promise.reject(new InstagramUserNotActiveError()) });
+    const r = await finishConnect(callback({ code: fakeCode("creator", "a"), state: stateFor({ kind: "settings" }) }), f.deps);
+    expect(location(r)).toBe("/login");
+  });
+
   it("new connection: checks no OTHER user has it active, inserts, audits instagram.connected (no token in the audit)", async () => {
     const fake = fakeDb({ "instagramConnections.findOne": () => null, "instagramConnections.insertOne": () => ({}), "auditLogs.insertOne": () => ({}) });
     const doc = await saveInstagramConnection(fake.db, OWNER.toHexString(), toSave(), NOW);
     expect(fake.transactions()).toBe(1);
-    expect(fake.calls[0]!.args[0]).toEqual({ igUserId: "17841400000000001", status: "active", ownerId: { $ne: OWNER } });
-    expect(fake.calls[1]!.args[0]).toEqual({ ownerId: OWNER });
+    // F33 SHOULD 2: the user's status is read first, inside the transaction.
+    expect(fake.calls[0]!.name).toBe("user.findOne");
+    expect(fake.calls[0]!.args[0]).toEqual({ _id: OWNER });
+    expect(fake.calls[1]!.args[0]).toEqual({ igUserId: "17841400000000001", status: "active", ownerId: { $ne: OWNER } });
+    expect(fake.calls[2]!.args[0]).toEqual({ ownerId: OWNER });
     expect(doc).toMatchObject({ ownerId: OWNER, status: "active", revokedAt: null, connectedAt: NOW, lastRefreshedAt: NOW });
     const audit = fake.calls.find((c) => c.name === "auditLogs.insertOne")!.args[0];
     expect(audit).toMatchObject({ actorId: OWNER, action: "instagram.connected", subject: { type: "instagramConnection", id: doc._id }, data: { reconnected: false } });

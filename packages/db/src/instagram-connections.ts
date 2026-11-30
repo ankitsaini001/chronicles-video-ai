@@ -1,5 +1,6 @@
 import { type Db, ObjectId } from "mongodb";
 import { AUDIT_LOGS_COLLECTION } from "./collections";
+import { USER_COLLECTION } from "./login-guard";
 import { NOTIFICATIONS_COLLECTION } from "./notifications";
 import { hasPostInFlight, invalidateOpenPosts } from "./post-approval";
 import type { EncryptedToken } from "./token-crypto";
@@ -112,6 +113,17 @@ export class InstagramAccountInUseError extends Error {
   }
 }
 
+/**
+ * F33 code review SHOULD 2: the user is not `active` any more (account deleted with B3, or suspended) by
+ * the time Instagram sends them back: nothing is saved and the new token is dropped.
+ */
+export class InstagramUserNotActiveError extends Error {
+  override name = "InstagramUserNotActiveError";
+  constructor() {
+    super("This account is closed, so Instagram was not connected.");
+  }
+}
+
 const connections = (db: Db) => db.collection<InstagramConnectionDocument>(INSTAGRAM_CONNECTIONS_COLLECTION);
 
 function ownerObjectId(ownerId: string | ObjectId): ObjectId {
@@ -166,6 +178,9 @@ async function saveOnce(db: Db, owner: ObjectId, input: InstagramConnectionToSav
   let saved: InstagramConnectionDocument | null = null;
   try {
     await session.withTransaction(async () => {
+      // Only an active user may get a connection (B3 may have closed the account while Instagram's page was open).
+      const user = await db.collection<{ status?: string }>(USER_COLLECTION).findOne({ _id: owner }, { session, projection: { status: 1 } });
+      if (user?.status !== "active") throw new InstagramUserNotActiveError();
       const taken = await connections(db).findOne({ igUserId: input.igUserId, status: "active", ownerId: { $ne: owner } }, { session, projection: { _id: 1 } });
       if (taken) throw new InstagramAccountInUseError();
       const existing = await connections(db).findOne({ ownerId: owner }, { session });

@@ -1,7 +1,8 @@
 import { aiCostRangeOf, eraseAfterOf, monthOf, newDeletionLogId, OWNER_SCOPED_COLLECTIONS, UpdateMeBodySchema, API_RATE_LIMITS, AUTH_RATE_LIMITS } from "@bytereel/db";
-import { UnsafeDeletePrefixError, userFolderPrefix } from "@bytereel/storage";
+import { R2ArtifactStore, UnsafeDeletePrefixError, userFolderPrefix } from "@bytereel/storage";
 import { describe, expect, it } from "vitest";
 import { DeleteAccountBodySchema, deleteAccountFingerprint } from "../apps/web/lib/account/delete-account-body";
+import { eraseOrRecordFailure } from "../apps/web/lib/account/erase-safe";
 import { ApiResult, handleApiRequest, requestFingerprint, type ApiDeps, type ApiEndpoint } from "../apps/web/lib/api/v1";
 import type { SessionUser } from "../apps/web/lib/auth/session";
 import { runDbCommand } from "../tools/cli/db";
@@ -142,6 +143,8 @@ describe("npm run db -- restore-account / erase-account-now (input checks, no da
     [["erase-account-now", "a@example.com", "b@example.com"], "needs exactly one email"],
     [["restore-account", "priya@"], "doesn't look like an email"],
     [["restore-account", "a@example.com", "--force"], "Unknown option"],
+    [["delete-account"], "needs exactly one email"],
+    [["delete-account", "priya@"], "doesn't look like an email"],
   ])("explains bad input %j", async (argv, expected) => {
     const r = await run(argv);
     expect(r.code).toBe(2);
@@ -152,5 +155,55 @@ describe("npm run db -- restore-account / erase-account-now (input checks, no da
     const r = await run(["restore-account", "A@Example.com"]);
     expect(r.code).toBe(1);
     expect(r.text).toContain("nothing was sent to MongoDB");
+  });
+});
+
+describe("SHOULD 1: deleteUserFolder with a fake R2 client", () => {
+  const OWNER = "67330c1a9f1e4b2a7c0d1e01";
+  const store = (keys: string[]) => {
+    const deleted: string[] = [];
+    const client = {
+      send: async (command: { constructor: { name: string }; input: { Key?: string } }) => {
+        if (command.constructor.name === "ListObjectsV2Command") return { Contents: keys.map((Key) => ({ Key })), IsTruncated: false };
+        if (command.constructor.name === "DeleteObjectCommand") return void deleted.push(command.input.Key!);
+        throw new Error(`unexpected ${command.constructor.name}`);
+      },
+    };
+    return { store: new R2ArtifactStore({ bucket: "test", client: client as never }), deleted };
+  };
+
+  it("the folder's own zero-byte marker users/<id>/ is inside the folder and is deleted with it", async () => {
+    const keys = [`users/${OWNER}/`, `users/${OWNER}/projects/x/renders/y/qa.json`];
+    const { store: s3, deleted } = store(keys);
+    expect(await s3.deleteUserFolder(OWNER)).toBe(2);
+    expect(deleted).toEqual(keys);
+  });
+
+  it("a listed key outside the folder → refused before anything of that page is deleted", async () => {
+    const { store: s3, deleted } = store([`users/${OWNER}/a.json`, "users/someoneelse/b.json"]);
+    await expect(s3.deleteUserFolder(OWNER)).rejects.toBeInstanceOf(UnsafeDeletePrefixError);
+    expect(deleted).toEqual([]);
+  });
+});
+
+describe("SHOULD 1: one failing erase doesn't stop the others", () => {
+  it("a failure is recorded and counted as failed; the next account is still erased", async () => {
+    const recorded: string[] = [];
+    const logs: string[] = [];
+    const erase = async (id: string) => {
+      if (id === "bad") throw new TypeError("R2 down for someone@example.com");
+      return { outcome: "erased" as const, filesDeleted: 3 };
+    };
+    const results = [];
+    for (const id of ["bad", "good"]) results.push(await eraseOrRecordFailure(id, { erase, recordFailure: async (rid) => void recorded.push(rid), log: (m) => logs.push(m) }));
+    expect(results).toEqual([{ outcome: "failed", filesDeleted: 0 }, { outcome: "erased", filesDeleted: 3 }]);
+    expect(recorded).toEqual(["bad"]);
+    expect(logs.join(" ")).toContain("TypeError");
+    expect(logs.join(" ")).not.toContain("@example.com");
+  });
+
+  it("even when recording the failure fails, it never throws", async () => {
+    const r = await eraseOrRecordFailure("x", { erase: async () => Promise.reject(new Error("a")), recordFailure: async () => Promise.reject(new Error("b")), log: () => undefined });
+    expect(r.outcome).toBe("failed");
   });
 });

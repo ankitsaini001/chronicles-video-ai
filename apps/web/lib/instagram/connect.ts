@@ -3,6 +3,7 @@ import {
   eligibleAccountType,
   encryptToken,
   InstagramAccountInUseError,
+  InstagramUserNotActiveError,
   InstagramBusyError,
   tokenAad,
   type InstagramConnectionDocument,
@@ -220,6 +221,8 @@ export async function finishConnect(request: Request, deps: InstagramFlowDeps): 
       });
     } catch (error) {
       if (error instanceof InstagramBusyError) return redirect(withQuery(back, errorQuery("INSTAGRAM_BUSY")), requestId);
+      // F33 SHOULD 2: the account was closed meanwhile: nothing saved, the token dropped, back to log in.
+      if (error instanceof InstagramUserNotActiveError) return redirect(LOGIN_PATH, requestId);
       if (!(error instanceof InstagramAccountInUseError)) throw error;
       return redirect(withQuery(back, errorQuery("INSTAGRAM_ACCOUNT_IN_USE")), requestId);
     }

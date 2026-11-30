@@ -47,6 +47,7 @@ The 'ByteReel — Settings' screen.
 
 ## Ops: restore or erase now
 - Restore (the creator wrote "I deleted by mistake", within 30 days): `npm run db -- restore-account <email>` (shows the plan), then the same with `--apply`. The account is active again; cancelled posts stay cancelled; they connect Instagram again.
+- A user emailed "please delete my account" (check it's really their email): `npm run db -- delete-account <email>` (shows the plan), then with `--apply`. Exactly what Settings → Delete account does, without their password; refused while one of their posts is being published. (Run it with `INNGEST_DEV=1` in front while `npm run inngest` runs, so the cancelled scheduled posts' waiting runs are stopped at once; without it they end by themselves when they wake.)
 - Your own real test of the erase: delete a test account in Settings, then `npm run db -- erase-account-now <email> --apply`, then run the daily job now: Inngest Dev Server (http://localhost:8288) → Functions → **Daily maintenance** → Invoke, or Events → Send event, name `daily.maintenance.requested`, data `{}`.
 
 ## Steps
@@ -73,3 +74,5 @@ The 'ByteReel — Settings' screen.
 | Date | What happened |
 |---|---|
 | 2026-11-29 | Founder approved the plan and the design (Stitch "Settings (Corrected)" + "Delete Account Dialog"). Step 1 (server) built: B2, B3 with the safety rules, ACCOUNT_CLOSED login refusal, A5 forced revoke + 5/15 min, the erase step in the daily job, `restore-account` / `erase-account-now` |
+| 2026-11-29 | Steps 2–4: Settings screens and dialog, `tools/e2e/f33-settings.ts` (61/61), docs. Status Testing |
+| 2026-11-29 | Code review (no MUST) fixes: SHOULD 1 a failing erase is recorded (`error` + audit `account.erase_failed`) and the daily run goes on; the R2 folder's own marker key is deleted with it; SHOULD 2 G3 never saves a connection for a user who isn't active (back to /login); NICE 4 clean-up before renewals; NICE 5 clean-up only for owners that still have a connection, oldest first; NICE 6 one redundant delete removed; NICE 7 API.md B3 example + `not_active`; NICE 8 real-MongoDB races in the e2e (B3 vs B3: 202 + 409; B3 vs Publish now: no reel; B3 vs a scheduled wake: no reel for a deleted account); NICE 9 dialog; ops `npm run db -- delete-account <email> [--apply]`; the old F11 e2e matches today's screens. Unit 1,405/1,405; e2e F33 73/73, F32 43/43, F31 49/49, F30 71/71, F28 43/43, F11 all passed; typecheck and `next build` pass |

@@ -89,26 +89,22 @@ async function main(): Promise<void> {
   check("top bar: Settings is a link to /settings (F33; it was 'Soon' before)", html.includes('href="/settings"'));
   check("top bar: 'Videos today: 0 of 3' pill", html.includes("Videos today: 0 of 3"));
   check("top bar: bell with no unread badge", html.includes('aria-label="Notifications"') && !html.includes("unread\"") && !html.includes("shadow-[0_0_8px_#f5a524]"));
-  check("bell panel says 'No notifications yet'", html.includes("No notifications yet"));
+  check("bell button present (F32: its panel loads when opened, so it isn't in the page yet)", html.includes('aria-label="Notifications"') && !html.includes("No notifications yet"));
   check("avatar menu: name shown as text (escaped), email, My videos, Log out", html.includes("&lt;i&gt;Tara&lt;/i&gt; Shell Tester") && !html.includes("<i>Tara</i>") && html.includes(email) && html.includes("Log out"));
-  check("tabs Drafts / Ready / Scheduled / Published", ["Drafts", "Ready", "Scheduled", "Published"].every((t) => html.includes(`>${t}</a>`)));
-  check("Drafts is the current tab by default", /aria-current="page"[^>]*>Drafts<\/a>/.test(html) || /<a[^>]*href="\/dashboard"[^>]*aria-current="page"[^>]*>Drafts/.test(html));
-  check("empty state: 'No videos yet' + text", html.includes("No videos yet") && html.includes("Turn any topic into a ready-to-post Reel in a few minutes."));
-  check("one primary button: 'Create your first reel' → /projects/new", html.includes("Create your first reel") && /href="\/projects\/new"/.test(html) && !html.includes("New video</"));
+  // F21 changed the empty page: with no projects yet, the first-visit page (no tabs) instead of an empty tab.
+  check("first visit: 'Make your first video' + text, the four steps, 'Your free limits', no tabs", html.includes("Make your first video") && html.includes("Turn any topic into a ready-to-post Reel in a few minutes.") && ["Idea", "Storyboard", "Video", "Post"].every((t) => html.includes(`>${t}</span>`)) && html.includes("Your free limits") && !html.includes(">Drafts</a>"));
+  check("one primary button: 'Create your first video' → /projects/new", html.includes("Create your first video") && /href="\/projects\/new"/.test(html));
   check("the temporary F08/F09 page is gone", !html.includes("You&#x27;re in") && !html.includes("My videos comes in F11"));
   check("no login-protection fields in the page", !/failedLoginCount|lockedUntil|lastLoginAt/.test(html));
 
-  for (const [tab, title] of [["ready", "Nothing ready yet"], ["scheduled", "Nothing scheduled"], ["published", "Nothing published yet"]] as const) {
+  for (const tab of ["ready", "scheduled", "published", "bogus"]) {
     html = await htmlOf(await page(`/dashboard?tab=${tab}`, cookie));
-    const label = tab[0]!.toUpperCase() + tab.slice(1);
-    check(`?tab=${tab}: '${title}' and ${label} is current`, html.includes(title) && new RegExp(`aria-current="page"[^>]*>${label}</a>`).test(html) && html.includes("Create your first reel"));
+    check(`?tab=${tab} with no projects yet: still the first-visit page`, html.includes("Make your first video") && html.includes("Create your first video"));
   }
-  html = await htmlOf(await page("/dashboard?tab=bogus", cookie));
-  check("unknown ?tab= shows Drafts", html.includes("No videos yet") && /aria-current="page"[^>]*>Drafts<\/a>/.test(html));
 
   r = await page("/projects/new", cookie);
   html = await htmlOf(r);
-  check("/projects/new: temporary page inside the shell, no 404", r.status === 200 && html.includes("Step 1 Idea arrives in F12") && html.includes("Videos today") && html.includes("Back to My videos"));
+  check("/projects/new: the ① Idea page inside the shell (Create storyboard, ← My videos)", r.status === 200 && html.includes("Create storyboard") && html.includes("Videos today") && html.includes("My videos"));
 
   // --- B1 GET /api/v1/me.
   const now = new Date();
@@ -186,7 +182,7 @@ async function main(): Promise<void> {
   r = await post("/api/auth/sign-in/email", { email, password });
   cookie = cookieOf(r);
   r = await page("/dashboard", cookie);
-  check("log in again: /dashboard shows the shell", r.status === 200 && (await htmlOf(r)).includes("No videos yet"));
+  check("log in again: /dashboard shows the shell", r.status === 200 && (await htmlOf(r)).includes("Make your first video"));
 
   await clearRateLimits();
   console.log(`\n${failures === 0 ? "ALL PASSED" : `${failures} FAILED`}`);

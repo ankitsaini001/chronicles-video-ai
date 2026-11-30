@@ -291,7 +291,9 @@ export class R2ArtifactStore {
         throw this.wrap("list", error);
       }
       const keys = (page.Contents ?? []).map((o) => o.Key).filter((k): k is string => typeof k === "string");
-      for (const key of keys) if (!key.startsWith(prefix) || key.length === prefix.length) throw new UnsafeDeletePrefixError();
+      // Every key must be inside the folder; the folder's own zero-byte marker (`users/<id>/`, made by some
+      // upload tools) is inside it too and is deleted with it (code review SHOULD 1).
+      for (const key of keys) if (!key.startsWith(prefix)) throw new UnsafeDeletePrefixError();
       // One at a time, a few in parallel: plain DeleteObject needs no checksum header (R2 compatibility).
       for (let i = 0; i < keys.length; i += 8) {
         const batch = keys.slice(i, i + 8);

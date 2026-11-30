@@ -332,9 +332,10 @@ async function runDailyMaintenance(): Promise<string> {
 }
 
 /** `npm run db -- <args>` on the TEST database (a separate process). */
-function cli(args: string[]): { code: number; out: string } {
+function cli(args: string[], extraEnv: Record<string, string> = {}): { code: number; out: string } {
   try {
-    const out = execFileSync("npx", ["tsx", "tools/cli/db.ts", ...args], { encoding: "utf8", env: { ...process.env, MONGODB_DB: TEST_DB } });
+    // INNGEST_DEV is ALWAYS the private test Inngest (8299) or unset: the CLI never talks to the founder's 8288.
+    const out = execFileSync("npx", ["tsx", "tools/cli/db.ts", ...args], { encoding: "utf8", env: { ...process.env, INNGEST_DEV: "", ...extraEnv, MONGODB_DB: TEST_DB } });
     return { code: 0, out };
   } catch (error) {
     const e = error as { status?: number; stdout?: string };
@@ -562,6 +563,77 @@ async function main(): Promise<void> {
   );
   const second = await runDailyMaintenance();
   check("the daily job again: completes, no second deletionLog entry", /completed/i.test(second) && (await db.collection("deletionLog").countDocuments()) === logsBefore + 1, second);
+
+  // ---------- ops: npm run db -- delete-account (a user who emailed in) ----------
+  const e = await signUp("e");
+  const pe = await seedProject(e.id, "E's video / F33 e2e");
+  check("E connects Instagram and schedules a post", (await connectAs(e, "settings", `e${tag}`)).startsWith("/settings?instagram=connected") && (await schedule(e, pe, `F33 ops ${tag}`)).status === 202);
+  const ePost = (await posts().findOne({ ownerId: e.id }))!;
+  const opsDry = cli(["delete-account", e.email]);
+  check("delete-account (dry run): plan printed (1 open post), nothing changed", opsDry.code === 0 && opsDry.out.includes("1 open post") && opsDry.out.includes("Nothing changed") && (await userOf(e))?.status === "active");
+  const opsBusy = cli(["delete-account", d.email, "--apply"]);
+  check("delete-account while a post is being published (D) → refused, D still active", opsBusy.code === 1 && opsBusy.out.includes("being published") && (await userOf(d))?.status === "active");
+  const opsApply = cli(["delete-account", e.email, "--apply"], { INNGEST_DEV: INNGEST });
+  check(
+    "delete-account --apply: exactly B3's effects (deleting, sessions gone, post + job cancelled, Instagram deleted, pending request, audit via ops_cli)",
+    opsApply.code === 0 &&
+      (await userOf(e))?.status === "deleting" &&
+      (await sessionsOf(e)) === 0 &&
+      (await me(e.cookie)).status === 401 &&
+      (await postDoc(ePost._id.toHexString()))?.state === "cancelled" &&
+      (await db.collection("jobs").findOne({ _id: ePost.jobId! }))?.state === "cancelled" &&
+      (await connectionOf(e)) === null &&
+      (await db.collection("deletionRequests").countDocuments({ ownerId: e.id, status: "pending" })) === 1 &&
+      (await db.collection("auditLogs").countDocuments({ action: "account.deletion_requested", "data.ownerId": e.id, "data.via": "ops_cli", actorId: null })) === 1,
+    opsApply.out.split("\n").slice(-2).join(" | "),
+  );
+  check("delete-account again → refused (not active)", cli(["delete-account", e.email, "--apply"]).code === 1);
+
+  // ---------- races on real MongoDB (code review NICE 8) ----------
+  const reels = (caption: string) => fakeIg().countDocuments({ kind: "media", caption: caption.trim() });
+  const settle = (postId: string) => waitFor(() => postDoc(postId), (p) => p === null || !["publishing", "outcome_unknown", "scheduled"].includes(p.state), 120_000);
+
+  const r1 = await signUp("r1");
+  const [x, y] = await Promise.all([del(r1, { password: r1.password, confirm: "DELETE" }), del(r1, { password: r1.password, confirm: "DELETE" })]);
+  const statuses = [x.status, y.status].sort();
+  check(
+    "race B3 vs B3: exactly one 202; the other 409 (not active) or 401 (its session already gone); one deletion request",
+    statuses[0] === 202 && [401, 409].includes(statuses[1]!) && (await db.collection("deletionRequests").countDocuments({ ownerId: r1.id })) === 1,
+    statuses.join(","),
+  );
+
+  const r2 = await signUp("r2");
+  const pr2 = await seedProject(r2.id, "R2's video / F33 e2e");
+  await connectAs(r2, "settings", `r2${tag}`);
+  const nowCaption = `F33 race now ${tag}`;
+  const nowBody = { mode: "now", renderId: pr2.renderId, mp4Sha256: MP4, connectionId: (await connectionOf(r2))!._id.toHexString(), caption: nowCaption, expectedStateVersion: (await projectDoc(pr2.projectId))!.stateVersion };
+  const [h2, b3] = await Promise.all([send(r2.cookie, "POST", `/api/v1/projects/${pr2.projectId}/posts`, nowBody, { "idempotency-key": key() }), del(r2, { password: r2.password, confirm: "DELETE" })]);
+  const r2Post = await posts().findOne({ ownerId: r2.id });
+  const r2Settled = r2Post ? await settle(r2Post._id.toHexString()) : null;
+  const r2Status = (await userOf(r2))?.status;
+  const r2Reels = await reels(nowCaption);
+  check(
+    "race B3 vs H2 Publish now: never a reel for a deleted account (B3 202 → 0 reels; or B3 409 → still active)",
+    (b3.status === 202 && r2Status === "deleting" && r2Reels === 0) || (b3.status === 409 && r2Status === "active"),
+    `H2 ${h2.status}, B3 ${b3.status}, user ${r2Status}, post ${r2Settled?.state ?? "none"}, reels ${r2Reels}`,
+  );
+
+  const r3 = await signUp("r3");
+  const pr3 = await seedProject(r3.id, "R3's video / F33 e2e");
+  await connectAs(r3, "settings", `r3${tag}`);
+  const wakeCaption = `F33 race wake ${tag}`;
+  const r3Sched = await schedule(r3, pr3, wakeCaption);
+  await wakeSoon(r3Sched.postId);
+  await sleep(2500);
+  const b3Wake = await del(r3, { password: r3.password, confirm: "DELETE" });
+  const r3After = await settle(r3Sched.postId);
+  const r3Status = (await userOf(r3))?.status;
+  const r3Reels = await reels(wakeCaption);
+  check(
+    "race B3 vs a scheduled post's wake: never a reel for a deleted account (B3 202 → not published, 0 reels; or B3 409 while publishing → still active)",
+    (b3Wake.status === 202 && r3Status === "deleting" && r3After?.state !== "published" && r3Reels === 0) || (b3Wake.status === 409 && r3Status === "active"),
+    `B3 ${b3Wake.status}, user ${r3Status}, post ${r3After?.state}, reels ${r3Reels}`,
+  );
 
   // ---------- the R2 prefix guard ----------
   const refused: string[] = [];

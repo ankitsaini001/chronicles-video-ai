@@ -196,7 +196,10 @@ export function eraseAfterOf(requestedAt: Date): Date {
  * confirmation are checked by the caller BEFORE this. `idempotencyLock`: the answer is saved inside
  * the same transaction, so the same click can never do it twice.
  */
-export async function requestAccountDeletion(db: Db, input: { ownerId: string; now?: Date; idempotencyLock?: IdempotencyLock | null }): Promise<AccountDeletionResult> {
+export async function requestAccountDeletion(
+  db: Db,
+  input: { ownerId: string; now?: Date; idempotencyLock?: IdempotencyLock | null; /** Code review ops gap: the team's command for a user who emailed in. */ via?: "ops_cli" },
+): Promise<AccountDeletionResult> {
   const now = input.now ?? new Date();
   const ownerId = oid(input.ownerId);
   const session = db.client.startSession();
@@ -222,7 +225,17 @@ export async function requestAccountDeletion(db: Db, input: { ownerId: string; n
       await requests(db).insertOne(request, { session });
       await db
         .collection(AUDIT_LOGS_COLLECTION)
-        .insertOne({ schemaVersion: 1, actorId: ownerId, action: "account.deletion_requested", subject: { type: "deletionRequest", id: request._id }, data: { eraseAfter: request.eraseAfter }, at: now }, { session });
+        .insertOne(
+          {
+            schemaVersion: 1,
+            actorId: input.via ? null : ownerId,
+            action: "account.deletion_requested",
+            subject: { type: "deletionRequest", id: request._id },
+            data: { eraseAfter: request.eraseAfter, ownerId, ...(input.via ? { via: input.via } : {}) },
+            at: now,
+          },
+          { session },
+        );
       const answer: DeletionRequestResource = { deletionRequestId: request._id.toHexString(), status: "pending", requestedAt: now.toISOString(), eraseAfter: request.eraseAfter!.toISOString() };
       if (input.idempotencyLock) await finishIdempotencyInTransaction(db, input.idempotencyLock, 202, answer, session);
       result = { request, answer, cancelledJobIds };
@@ -340,13 +353,32 @@ export async function findAccountsDueForErase(db: Db, now: Date = new Date(), li
   return due.map((r) => ({ id: r._id.toHexString() }));
 }
 
-/** Owners with a pending account deletion (the daily run deletes any Instagram connection left behind). */
+/**
+ * Owners with a pending account deletion who STILL have an Instagram connection (the daily run deletes
+ * it; code review NICE 5), oldest request first, at most `limit`.
+ */
 export async function ownersPendingDeletion(db: Db, limit: number = ACCOUNT_ERASE_BATCH): Promise<string[]> {
-  const pending = await requests(db).find({ kind: "account", status: "pending", ownerId: { $exists: true } }, { projection: { ownerId: 1 }, limit }).toArray();
-  return pending.map((r) => r.ownerId!.toHexString());
+  const pending = await requests(db).find({ kind: "account", status: "pending", ownerId: { $exists: true } }, { projection: { ownerId: 1 }, sort: { requestedAt: 1, _id: 1 } }).toArray();
+  if (pending.length === 0) return [];
+  const owners = pending.map((r) => r.ownerId!);
+  const withConnection = new Set((await db.collection(INSTAGRAM_CONNECTIONS_COLLECTION).find({ ownerId: { $in: owners } }, { projection: { ownerId: 1 } }).toArray()).map((c) => (c.ownerId as ObjectId).toHexString()));
+  return [...new Set(owners.map((o) => o.toHexString()))].filter((o) => withConnection.has(o)).slice(0, limit);
 }
 
-export type EraseOutcome = "erased" | "not_due" | "not_deleting";
+/**
+ * Code review SHOULD 1: an erase that failed (R2 down, a database error) is recorded on its request
+ * (`error`, plain code + short message, no personal data) with an audit `account.erase_failed`; the daily
+ * run goes on with the next account and tries this one again the next day.
+ */
+export async function recordEraseFailure(db: Db, requestId: string, error: unknown, now: Date = new Date()): Promise<void> {
+  const id = oid(requestId);
+  const code = error instanceof Error ? error.name : "Error";
+  const failure = { code, message: "The erase did not finish; it is tried again at the next daily run." };
+  await requests(db).updateOne({ _id: id, status: "pending" }, { $set: { error: failure } });
+  await db.collection(AUDIT_LOGS_COLLECTION).insertOne({ schemaVersion: 1, actorId: null, action: "account.erase_failed", subject: { type: "deletionRequest", id }, data: { code }, at: now });
+}
+
+export type EraseOutcome = "erased" | "not_due" | "not_deleting" | "failed";
 
 /** Month in India time, `YYYY-MM` (deletionLog keeps months only, §4.26). */
 export function monthOf(date: Date): string {
@@ -443,7 +475,7 @@ export async function eraseAccount(db: Db, requestId: string, deps: { deleteFile
 
   // 6. Anonymized, not deleted: spend rows keep provider, units, cost and date; audit entries keep the action and time.
   await db.collection(PROVIDER_USAGE_COLLECTION).updateMany({ ownerId: owner }, { $unset: { ownerId: "", projectId: "", jobId: "" }, $set: { anonymized: true } });
-  await db.collection(AUDIT_LOGS_COLLECTION).updateMany({ $or: [{ actorId: owner }, { "subject.id": owner }] }, { $set: { actorId: null, anonymized: true }, $unset: { data: "", "subject.id": "" } });
+  await db.collection(AUDIT_LOGS_COLLECTION).updateMany({ $or: [{ actorId: owner }, { "subject.id": owner }, { "data.ownerId": owner }] }, { $set: { actorId: null, anonymized: true }, $unset: { data: "", "subject.id": "" } });
 
   // 7. Finally the Better Auth rows and the request record itself.
   await db.collection(VERIFICATION_COLLECTION).deleteMany({ value: owner.toHexString() });
@@ -452,6 +484,5 @@ export async function eraseAccount(db: Db, requestId: string, deps: { deleteFile
   await users(db).deleteOne({ _id: owner, status: "deleting" });
   // This request, and any earlier one that was cancelled by a restore (it still names the person).
   await requests(db).deleteMany({ kind: "account", ownerId: owner });
-  await requests(db).deleteOne({ _id: request._id });
   return { outcome: "erased", filesDeleted };
 }

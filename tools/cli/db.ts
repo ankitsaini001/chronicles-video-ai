@@ -1,10 +1,12 @@
 import { parseArgs } from "node:util";
 import { ObjectId } from "mongodb";
 import {
+  AccountDeletionError,
   addInvite,
   clearCheckedPost,
   closeMongoClient,
   confirmCheckedPost,
+  deleteInstagramForDeletion,
   ensureIndexes,
   eraseAccountNow,
   explainDbError,
@@ -25,10 +27,12 @@ import {
   readDbConfig,
   redactConnectionString,
   removeInvite,
+  requestAccountDeletion,
   restoreAccount,
   type PostDocument,
 } from "@bytereel/db";
 import { loadLocalEnvFile } from "@bytereel/pipeline/config/config";
+import { getInngest, JOB_CANCELLED } from "../../apps/web/inngest/client";
 
 /**
  * Database commands. Reads MONGODB_URI / MONGODB_DB from .env in the project root.
@@ -43,6 +47,9 @@ import { loadLocalEnvFile } from "@bytereel/pipeline/config/config";
  *   npm run db -- restore-account <email> [--apply]
  *        (F33 ops, until the admin page F34) undo an account deletion within its 30 days: the account
  *        is active again, the deletion request cancelled. Dry run without --apply.
+ *   npm run db -- delete-account <email> [--apply]
+ *        (F33 ops) a user emailed "delete my account": exactly what Settings → Delete account does (B3),
+ *        without their password. Refused while one of their posts is being published. Dry run without --apply.
  *   npm run db -- erase-account-now <email> [--apply]
  *        (F33, the founder's own test only) a pending account deletion is erased at the NEXT daily run
  *        instead of after 30 days (its eraseAfter becomes now). Dry run without --apply.
@@ -57,6 +64,7 @@ const USAGE = `Usage:
   npm run db -- invite remove <email>
   npm run db -- clear-unconfirmed-post <postId> --published <https://www.instagram.com/reel/...> [--apply]
   npm run db -- clear-unconfirmed-post <postId> --not-posted [--apply]
+  npm run db -- delete-account <email> [--apply]
   npm run db -- restore-account <email> [--apply]
   npm run db -- erase-account-now <email> [--apply]`;
 
@@ -71,7 +79,9 @@ type Parsed =
   | { command: "invite"; action: "list" }
   | { command: "invite"; action: "remove"; email: string }
   | { command: "clear-unconfirmed-post"; postId: string; outcome: { published: string } | "not_posted"; apply: boolean }
-  | { command: "restore-account" | "erase-account-now"; email: string; apply: boolean };
+  | { command: "restore-account"; email: string; apply: boolean }
+  | { command: "erase-account-now"; email: string; apply: boolean }
+  | { command: "delete-account"; email: string; apply: boolean };
 
 /** Read and check the command line before anything connects. Returns an error text on bad input. */
 function parseCommand(argv: string[]): Parsed | string {
@@ -113,6 +123,7 @@ function parseCommand(argv: string[]): Parsed | string {
         if (values.published !== undefined && !INSTAGRAM_LINK.test(values.published)) return "--published needs the reel's https://www.instagram.com/... link.";
         return { command, postId: positionals[0]!, outcome: notPosted ? "not_posted" : { published: values.published! }, apply: values.apply ?? false };
       }
+      case "delete-account":
       case "restore-account":
       case "erase-account-now": {
         const { values, positionals } = parseArgs({ args: rest, options: { apply: { type: "boolean" } }, allowPositionals: true, strict: true });
@@ -203,6 +214,8 @@ export async function runDbCommand(argv: string[], print: Print, env: NodeJS.Pro
       case "restore-account":
       case "erase-account-now":
         return await accountDeletionCommand(db, parsed, safePrint);
+      case "delete-account":
+        return await deleteAccountCommand(db, parsed, env, safePrint);
     }
   } catch (error) {
     if (error instanceof InviteInputError) {
@@ -321,6 +334,63 @@ async function accountDeletionCommand(db: ReturnType<typeof getDb>, parsed: Extr
   const done = await eraseAccountNow(db, { requestId: request._id, ownerId: user._id, now });
   print([done ? "Done: the next daily run erases this account." : "It changed meanwhile. Nothing changed."]);
   return done ? 0 : 1;
+}
+
+/**
+ * F33 ops gap (code review): a user wrote to the team "please delete my account". The same ONE transaction
+ * as Settings → Delete account (B3; refused while a post is being published), then the Instagram connection
+ * is deleted and the cancelled waiting publish jobs get `job.cancelled` (only when Inngest is reachable: set
+ * INNGEST_DEV=1 for the local Dev Server; otherwise those runs end by themselves when they wake). Audit
+ * `account.deletion_requested` with `via: ops_cli`. Prints the plan; writes only with --apply.
+ */
+async function deleteAccountCommand(db: ReturnType<typeof getDb>, parsed: Extract<Parsed, { command: "delete-account" }>, env: NodeJS.ProcessEnv, print: Print): Promise<number> {
+  const user = await db.collection<{ _id: ObjectId; email: string; status: string }>("user").findOne({ email: parsed.email }, { projection: { email: 1, status: 1 } });
+  if (!user) {
+    print([`No account with the email ${parsed.email} in ${db.databaseName}. Nothing changed.`]);
+    return 1;
+  }
+  if (user.status !== "active") {
+    print([`${parsed.email} is ${user.status}, not active (already deleted, or suspended). Nothing changed.`]);
+    return 1;
+  }
+  const open = await db.collection<PostDocument>(POSTS_COLLECTION).countDocuments({ ownerId: user._id, state: { $in: ["scheduled", "publish_failed"] } });
+  const flying = await db.collection<PostDocument>(POSTS_COLLECTION).countDocuments({ ownerId: user._id, state: { $in: [...IN_FLIGHT_POST_STATES] } });
+  print([
+    `Account ${user.email} in ${db.databaseName}: active; ${open} open post(s) to cancel${flying ? `; ${flying} being published right now` : ""}`,
+    "Plan: exactly what Settings → Delete account does: logged out everywhere, can't log in, open posts cancelled, jobs asked to stop,",
+    "  Instagram connection deleted; everything erased after 30 days (restore within them with restore-account).",
+  ]);
+  if (flying) {
+    print(["A post is being published to Instagram right now. Please try again in a few minutes. Nothing changed."]);
+    return 1;
+  }
+  if (!parsed.apply) {
+    print(["Nothing changed. Run the same command with --apply to do it."]);
+    return 0;
+  }
+  let result;
+  try {
+    result = await requestAccountDeletion(db, { ownerId: user._id.toHexString(), via: "ops_cli" });
+  } catch (error) {
+    if (error instanceof AccountDeletionError) {
+      print([`Refused: ${error.message} Nothing changed.`]);
+      return 1;
+    }
+    throw error;
+  }
+  const instagram = await deleteInstagramForDeletion(db, user._id);
+  const lines = [`Done: ${user.email} is closed; erase after ${result.answer.eraseAfter}.${instagram ? " Instagram connection deleted." : ""}`];
+  if (result.cancelledJobIds.length) {
+    const inngest = getInngest(env);
+    if (!inngest.ok) {
+      lines.push(`  ${result.cancelledJobIds.length} waiting publish job(s) cancelled; Inngest is not reachable from here, so their runs end by themselves when they wake.`);
+    } else {
+      for (const jobId of result.cancelledJobIds) await inngest.client.send({ id: `${jobId.toHexString()}:cancelled`, name: JOB_CANCELLED, data: { jobId: jobId.toHexString() } }).catch(() => undefined);
+      lines.push(`  ${result.cancelledJobIds.length} waiting publish job(s) cancelled and told to stop.`);
+    }
+  }
+  print(lines);
+  return 0;
 }
 
 // Run when called directly (npm run db -- ...).

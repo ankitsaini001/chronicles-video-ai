@@ -59,7 +59,7 @@ export function DeleteAccount() {
   // Keep Tab inside the dialog (the browser already makes the page behind it inert).
   function trapTab(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.key !== "Tab") return;
-    const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("input, button:not([disabled])") ?? []);
+    const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])") ?? []);
     if (focusable.length === 0) return;
     const first = focusable[0]!;
     const last = focusable[focusable.length - 1]!;
@@ -110,7 +110,6 @@ export function DeleteAccount() {
 
       <dialog
         ref={dialogRef}
-        aria-modal="true"
         aria-labelledby="delete-title"
         onCancel={(event) => {
           // Esc: close (but never while the request is on its way).
