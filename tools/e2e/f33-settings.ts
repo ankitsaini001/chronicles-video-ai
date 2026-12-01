@@ -613,8 +613,8 @@ async function main(): Promise<void> {
   const r2Status = (await userOf(r2))?.status;
   const r2Reels = await reels(nowCaption);
   check(
-    "race B3 vs H2 Publish now: never a reel for a deleted account (B3 202 → 0 reels; or B3 409 → still active)",
-    (b3.status === 202 && r2Status === "deleting" && r2Reels === 0) || (b3.status === 409 && r2Status === "active"),
+    "race B3 vs H2 Publish now: when the delete wins NO post is created (H2 refused: 409 not_active or 401) and no reel; else B3 409 and the account stays active",
+    (b3.status === 202 && r2Status === "deleting" && r2Post === null && r2Reels === 0 && [401, 409].includes(h2.status)) || (b3.status === 409 && r2Status === "active"),
     `H2 ${h2.status}, B3 ${b3.status}, user ${r2Status}, post ${r2Settled?.state ?? "none"}, reels ${r2Reels}`,
   );
 

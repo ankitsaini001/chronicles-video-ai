@@ -1,4 +1,4 @@
-import { aiCostRangeOf, eraseAfterOf, monthOf, newDeletionLogId, OWNER_SCOPED_COLLECTIONS, UpdateMeBodySchema, API_RATE_LIMITS, AUTH_RATE_LIMITS } from "@bytereel/db";
+import { approvePost, ProjectActionError, aiCostRangeOf, eraseAfterOf, monthOf, newDeletionLogId, OWNER_SCOPED_COLLECTIONS, UpdateMeBodySchema, API_RATE_LIMITS, AUTH_RATE_LIMITS } from "@bytereel/db";
 import { R2ArtifactStore, UnsafeDeletePrefixError, userFolderPrefix } from "@bytereel/storage";
 import { describe, expect, it } from "vitest";
 import { DeleteAccountBodySchema, deleteAccountFingerprint } from "../apps/web/lib/account/delete-account-body";
@@ -205,5 +205,29 @@ describe("SHOULD 1: one failing erase doesn't stop the others", () => {
   it("even when recording the failure fails, it never throws", async () => {
     const r = await eraseOrRecordFailure("x", { erase: async () => Promise.reject(new Error("a")), recordFailure: async () => Promise.reject(new Error("b")), log: () => undefined });
     expect(r.outcome).toBe("failed");
+  });
+});
+
+describe("H2 refuses a user who is no longer active (F33 code review)", () => {
+  it.each(["deleting", "suspended", null])("user %s → 409 INVALID_STATE not_active, nothing else read or written", async (status) => {
+    const used: string[] = [];
+    const collection = (name: string) => ({
+      updateOne: async () => {
+        used.push(`${name}.updateOne`);
+        return { matchedCount: status === "active" ? 1 : 0 };
+      },
+      findOne: async () => {
+        used.push(`${name}.findOne`);
+        return null;
+      },
+    });
+    const session = { withTransaction: async (fn: () => Promise<void>) => fn(), endSession: async () => undefined };
+    const db = { client: { startSession: () => session }, collection } as never;
+    const body = { mode: "now", renderId: "67330c1a9f1e4b2a7c0d1e02", mp4Sha256: `sha256:${"d".repeat(64)}`, connectionId: "67330c1a9f1e4b2a7c0d1e03", caption: "Hi", expectedStateVersion: 1 } as never;
+    const error = await approvePost(db, { ownerId: "67330c1a9f1e4b2a7c0d1e01", projectId: "67330c1a9f1e4b2a7c0d1e04", body, respond: () => ({ status: 202, body: {} }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ProjectActionError);
+    expect(error).toMatchObject({ code: "INVALID_STATE", message: "Your account isn't active, so nothing can be posted.", details: { reason: "not_active" } });
+    // The claim is a conditional WRITE on the user (so it conflicts with B3's status change): only active matches.
+    expect(used).toEqual(["user.updateOne"]);
   });
 });

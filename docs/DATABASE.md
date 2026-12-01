@@ -229,6 +229,7 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 | `failedLoginCount` | int | Wrong passwords in a row. Reset to 0 on success. Added with one atomic update (F09, `packages/db/src/login-guard.ts`) | Auto |
 | `lockedUntil` | date \| null | Set to now + 15 min at every 10th wrong password in a row (10, 20, …) | No |
 | `lastLoginAt` | date \| null | Last successful login | No |
+| `lastPostApprovedAt` | date | F33 code review: set by H2 (approval #2) inside its transaction, only while `status` is `active`. Its job is the write itself: it makes H2 and account deletion (B3) conflict, so a post can never be created for a closed account. Server-owned, never returned | No |
 | `createdAt`, `updatedAt` | date | Better Auth timestamps | Auto |
 
 **Rules**

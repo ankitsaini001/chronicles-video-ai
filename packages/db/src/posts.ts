@@ -381,6 +381,13 @@ export async function approvePost(
   try {
     await session.withTransaction(async () => {
       result = null;
+      // F33 code review: never a post for an account that is no longer active (B3 delete or a suspension that
+      // committed after this request's session was read): refused, nothing saved. A WRITE to the user document,
+      // not just a read: B3 writes the same document, so MongoDB lets only one of the two transactions commit
+      // (the other retries and then sees the post in flight, or the closed account). A read alone would let both
+      // commit (write skew), as the e2e race showed.
+      const claimed = await db.collection(USER_COLLECTION).updateOne({ _id: ownerId, status: "active" }, { $set: { lastPostApprovedAt: now } }, { session });
+      if (claimed.matchedCount !== 1) throw new ProjectActionError("INVALID_STATE", "Your account isn't active, so nothing can be posted.", { reason: "not_active" });
       const projects = db.collection<ProjectDocument>(PROJECTS_COLLECTION);
       const project = await projects.findOne({ _id: new ObjectId(input.projectId), ownerId }, { session });
       if (!project) throw new ProjectActionError("NOT_FOUND", POST_MESSAGES.PROJECT_NOT_FOUND);
