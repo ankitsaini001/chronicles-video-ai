@@ -26,6 +26,12 @@ const nextConfig: NextConfig = {
     "/api/v1/voices": ["./public/voices/*.mp3"],
     "/projects/new": ["./public/voices/*.mp3"],
   },
+  // F35 review (SHOULD 2): `next dev` prints every incoming request with its query, which would put a
+  // password-reset token (/reset-password?token=…) into the terminal. Those requests are never logged
+  // (the regex is tested against the path + query). Production builds don't log incoming requests.
+  logging: {
+    incomingRequests: { ignore: [/\/reset-password\/?\?/] },
+  },
 };
 
 export default nextConfig;
