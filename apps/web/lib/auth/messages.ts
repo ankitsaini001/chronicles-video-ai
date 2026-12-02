@@ -18,6 +18,14 @@ export const AUTH_MESSAGES = {
   /** F33 A5: the current password is wrong. */
   INVALID_PASSWORD: "Your current password is incorrect.",
   TOO_MANY_ATTEMPTS: "Too many attempts. Please wait 15 minutes and try again.",
+  /** F35 A7: over 3 per email or 10 per IP in an hour. */
+  TOO_MANY_RESET_REQUESTS: "Too many reset requests. Please wait an hour and try again.",
+  /** F35 A7: no RESEND_API_KEY (and no outbox): nothing is sent. Doesn't depend on the email typed. */
+  EMAIL_NOT_CONFIGURED: `Password reset by email isn't switched on yet. Contact us at ${SITE.contactEmail}.`,
+  /** F35 A7: the app-wide daily limit of reset emails is reached. */
+  RESET_EMAIL_DAILY_LIMIT: `Too many reset emails today. Try again tomorrow or contact us at ${SITE.contactEmail}.`,
+  /** F35 A6: unknown, used or expired reset link (or an account that can't reset any more). */
+  INVALID_TOKEN: "This reset link is invalid or has expired.",
   FORBIDDEN_ORIGIN: "Please reload the page and try again.",
   INVALID_INPUT: "Something in the form isn't right. Please check it and try again.",
   INTERNAL: "Something went wrong on our side. Please try again.",

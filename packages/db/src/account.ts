@@ -242,6 +242,8 @@ export async function requestAccountDeletion(
       const moved = await users(db).updateOne({ _id: ownerId, status: "active" }, { $set: { status: "deleting", updatedAt: now } }, { session });
       if (moved.modifiedCount !== 1) throw new AccountDeletionError("NOT_ACTIVE");
       await db.collection(SESSION_COLLECTION).deleteMany({ userId: ownerId }, { session });
+      // F35: an open password-reset link stops working too (A6 also refuses a deleting account).
+      await db.collection(VERIFICATION_COLLECTION).deleteMany({ value: ownerId.toHexString(), identifier: { $regex: "^reset-password:" } }, { session });
 
       const cancelledJobIds = await cancelAllOpenPosts(db, session, ownerId, now);
       await db

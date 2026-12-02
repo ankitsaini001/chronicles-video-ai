@@ -20,7 +20,7 @@ export interface RateLimitRule {
   windowSeconds: number;
 }
 
-/** The auth limits from API.md §3.7. The A5 limit came with F33; A6 comes with F35. */
+/** The auth limits from API.md §3.7. The A5 limit came with F33; A6 and A7 with F35. */
 export const AUTH_RATE_LIMITS = {
   /** A1 sign-up: 5 requests per 15 minutes per IP address. */
   signUpPerIp: { name: "signup-ip", limit: 5, windowSeconds: 15 * 60 },
@@ -32,6 +32,12 @@ export const AUTH_RATE_LIMITS = {
   getSessionPerIp: { name: "session-ip", limit: 120, windowSeconds: 60 },
   /** A5 change password: 5 attempts per 15 minutes per signed-in user (F33). */
   changePasswordPerUser: { name: "change-password-user", limit: 5, windowSeconds: 15 * 60 },
+  /** A6 set a new password with a reset link: 5 attempts per 15 minutes per IP address (F35). */
+  resetPasswordPerIp: { name: "reset-password-ip", limit: 5, windowSeconds: 15 * 60 },
+  /** A7 ask for a reset email: 10 per hour per IP address (F35). */
+  resetEmailPerIp: { name: "reset-email-ip", limit: 10, windowSeconds: 60 * 60 },
+  /** A7 ask for a reset email: 3 per hour per (lowercased) email, known or not (F35). Stored hashed, like every counter. */
+  resetEmailPerEmail: { name: "reset-email-email", limit: 3, windowSeconds: 60 * 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** The /api/v1 limits from API.md §10.3, per signed-in user. More arrive with each endpoint. */

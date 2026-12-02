@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkSignInBody, checkSignUpBody, clientIp, handleAuthRequest, isSameOrigin, MAX_BODY_BYTES, SHARED_IP_BUCKET, type AuthHandlerDeps } from "../apps/web/lib/auth/handler";
-import { DISABLED_AUTH_PATHS } from "../apps/web/lib/auth/endpoints";
+import { DISABLED_AUTH_PATHS, HANDLER_SERVED_AUTH_PATHS } from "../apps/web/lib/auth/endpoints";
 import { AUTH_MESSAGES } from "../apps/web/lib/auth/messages";
 
 // F08/F09: the /api/auth gatekeeper (allow-list, Origin, strict bodies, rate limits, account lock).
@@ -50,6 +50,17 @@ function deps(options: { allowed?: boolean; limits?: Limits; answer?: Response; 
       hits.push(`change-password:${userId}`);
       return limitResult(limits.changePassword ?? true, 44);
     },
+    // F35 A6/A7 (their own tests: tests/password-reset.test.ts). Here only: never forwarded.
+    passwordReset: {
+      emailConfigured: () => true,
+      hitEmailIpLimit: async () => limitResult(true),
+      hitEmailLimit: async () => limitResult(true),
+      sentToday: async () => ({ sent: 0, endsAt: new Date(Date.now() + 3_600_000) }),
+      dailyLimit: 50,
+      sendResetEmailLater: () => undefined,
+      hitResetIpLimit: async () => limitResult(true),
+      resetPassword: async () => false,
+    },
     loginGuard: {
       getLock: async (email) => {
         guard.push(`lock?:${email}`);
@@ -84,8 +95,11 @@ const signUp = { name: "Priya", email: "priya@example.com", password };
 const signIn = { email: "priya@example.com", password };
 
 describe("endpoint allow-list", () => {
+  // F35: Better Auth's own /reset-password and /request-password-reset are disabled too, but our handler answers
+  // POST to them itself (A6, A7): only GET is a 404 there.
+  const handlerServed = new Set<string>(HANDLER_SERVED_AUTH_PATHS);
   it.each(DISABLED_AUTH_PATHS.map((p) => [p]))("answers 404 for %s and never reaches Better Auth", async (path) => {
-    for (const method of ["GET", "POST"]) {
+    for (const method of handlerServed.has(path) ? ["GET"] : ["GET", "POST"]) {
       const { d, forwarded } = deps();
       const res = await handleAuthRequest(req(method, `/api/auth${path}`, method === "POST" ? { body: {} } : {}), d);
       expect(res.status).toBe(404);
@@ -110,13 +124,24 @@ describe("endpoint allow-list", () => {
     expect(forwarded).toHaveLength(0);
   });
 
+  it("never forwards A6 reset-password or A7 request-password-reset (F35: answered by the handler)", async () => {
+    for (const [path, body] of [
+      ["/api/auth/reset-password", { token: "x".repeat(43), newPassword: password }],
+      ["/api/auth/request-password-reset", { email: "priya@example.com" }],
+    ] as const) {
+      const { d, forwarded } = deps();
+      const res = await handleAuthRequest(req("POST", path, { body }), d);
+      expect([200, 400]).toContain(res.status);
+      expect(forwarded).toHaveLength(0);
+    }
+  });
+
   it("forwards the allowed endpoints", async () => {
     for (const [method, path] of [
       ["GET", "/api/auth/get-session"],
       ["POST", "/api/auth/sign-in/email"],
       ["POST", "/api/auth/sign-out"],
       ["POST", "/api/auth/change-password"],
-      ["POST", "/api/auth/reset-password"],
     ] as const) {
       const { d, forwarded } = deps();
       const body = path.endsWith("/sign-in/email") ? signIn : path.endsWith("/change-password") ? { currentPassword: password, newPassword: `${password}-new` } : {};

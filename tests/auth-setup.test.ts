@@ -2,7 +2,7 @@ import { memoryAdapter } from "better-auth/adapters/memory";
 import { describe, expect, it } from "vitest";
 import { readAuthConfig } from "../apps/web/lib/auth/config";
 import { createAuth, SERVER_OWNED_DEFAULTS } from "../apps/web/lib/auth/create-auth";
-import { ALLOWED_AUTH_ENDPOINTS, DISABLED_AUTH_PATHS } from "../apps/web/lib/auth/endpoints";
+import { ALLOWED_AUTH_ENDPOINTS, DISABLED_AUTH_PATHS, HANDLER_SERVED_AUTH_PATHS } from "../apps/web/lib/auth/endpoints";
 import { AUTH_MESSAGES } from "../apps/web/lib/auth/messages";
 import { SITE } from "../apps/web/lib/site";
 
@@ -166,7 +166,7 @@ describe("password rules", () => {
 });
 
 describe("lockdown list", () => {
-  it("exposes exactly the 6 documented endpoints", () => {
+  it("exposes exactly the 7 documented endpoints (F35: + A7 request-password-reset)", () => {
     expect(ALLOWED_AUTH_ENDPOINTS.map((e) => `${e.method} ${e.path}`)).toEqual([
       "POST /sign-up/email",
       "POST /sign-in/email",
@@ -174,6 +174,7 @@ describe("lockdown list", () => {
       "GET /get-session",
       "POST /change-password",
       "POST /reset-password",
+      "POST /request-password-reset",
     ]);
   });
 
@@ -189,6 +190,13 @@ describe("lockdown list", () => {
     expect(notCovered).toEqual([]);
     // Every path we disable really exists (no typos).
     expect([...disabled].filter((p) => !paths.includes(p))).toEqual([]);
+  });
+
+  it("F35: Better Auth's own reset endpoints stay disabled (our handler answers A6 and A7 itself)", () => {
+    for (const path of HANDLER_SERVED_AUTH_PATHS) {
+      expect(DISABLED_AUTH_PATHS).toContain(path);
+      expect(ALLOWED_AUTH_ENDPOINTS.map((e) => e.path)).toContain(path);
+    }
   });
 });
 

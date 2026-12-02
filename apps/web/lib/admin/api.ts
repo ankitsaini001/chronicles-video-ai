@@ -2,7 +2,7 @@ import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, Inva
 import { z } from "zod";
 import { API_MESSAGES, ApiProblem, type ApiErrorCode } from "../api/v1";
 
-// F34 admin request checks (API.md §14.9 I1–I6, I13–I15, I16). No database here, so the tests run them
+// F34 admin request checks (API.md §14.9 I1–I6, I13–I15, I16; F35 I7). No database here, so the tests run them
 // directly. Every admin route sets `access` (`staff` = manager or admin; `admin` = admins only, I16; 403
 // `admin_only` for anyone else) and uses the shared `admin` rate limit (120 per minute per person).
 
@@ -78,6 +78,9 @@ export type SetStatusBody = z.infer<typeof SetStatusBodySchema>;
 export const SetRoleBodySchema = z.strictObject({
   role: z.enum(USER_ROLES, { error: `must be one of ${USER_ROLES.join(", ")}` }),
 });
+
+/** I7 body (F35): nothing (`{}`); any field is refused. */
+export const CreateResetLinkBodySchema = z.strictObject({});
 
 const STATUS: Record<AdminActionError["code"], number> = { NOT_FOUND: 404, ALREADY_EXISTS: 409, INVALID_STATE: 409, INVALID_INPUT: 400 };
 

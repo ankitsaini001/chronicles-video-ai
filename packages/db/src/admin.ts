@@ -7,6 +7,7 @@ import { AUDIT_LOGS_COLLECTION } from "./collections";
 import { INSTAGRAM_CONNECTIONS_COLLECTION, type InstagramConnectionDocument } from "./instagram-connections";
 import { JOBS_COLLECTION, type JobDocument, type JobState, type JobType } from "./jobs";
 import { USER_COLLECTION } from "./login-guard";
+import { openResetLinkOf } from "./password-reset";
 import { hasPostInFlight, invalidateOpenPosts, POSTS_COLLECTION, type PostDocument } from "./post-approval";
 import { PROJECTS_COLLECTION } from "./projects";
 import { isStaffRole, STAFF_ROLES, toUserRole, type UserRole } from "./roles";
@@ -188,6 +189,8 @@ export type AdminUserDetail = AdminUserResource & {
   deletion: { requestedAt: string; eraseAfter: string; daysLeft: number; canRestore: boolean } | null;
   /** `suspended` accounts: the latest suspension's reason and time (from the audit log). */
   suspension: { reason: string; at: string } | null;
+  /** F35: an open (unexpired) password-reset link, from the email or an admin: only its expiry, never the link. */
+  resetLink: { expiresAt: string } | null;
 };
 
 export type AdminJobSummary = {
@@ -269,14 +272,14 @@ async function pendingDeletion(db: Db, ownerId: ObjectId, session?: ClientSessio
   return db.collection<DeletionRequestDocument>(DELETION_REQUESTS_COLLECTION).findOne({ kind: "account", status: "pending", ownerId }, { sort: { requestedAt: -1 }, ...(session ? { session } : {}) });
 }
 
-/** I5: the list row plus today's usage, the login lock, the last 10 jobs, and the deletion or suspension. */
+/** I5: the list row plus today's usage, the login lock, the last 10 jobs, the deletion or suspension, and (F35) an open reset link's expiry. */
 export async function getAdminUser(db: Db, userId: string, now: Date = new Date()): Promise<AdminUserDetail> {
   const id = toObjectId(userId, ADMIN_MESSAGES.USER_NOT_FOUND);
   const doc = await users(db).findOne({ _id: id }, { projection: USER_PROJECTION });
   if (!doc) throw new AdminActionError("NOT_FOUND", ADMIN_MESSAGES.USER_NOT_FOUND);
   const timezone = typeof doc.timezone === "string" && isValidTimezone(doc.timezone) ? doc.timezone : DEFAULT_TIMEZONE;
   const periods = usagePeriods(timezone, now);
-  const [[row], videos, projects, voice, jobs, deletion, suspension] = await Promise.all([
+  const [[row], videos, projects, voice, jobs, deletion, suspension, resetLink] = await Promise.all([
     toAdminUsers(db, [doc], now),
     readUsageCount(db, userId, "videos", timezone, now),
     readUsageCount(db, userId, "projects", timezone, now),
@@ -286,6 +289,7 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
     doc.status === "suspended"
       ? db.collection<{ data?: { reason?: string }; at: Date }>(AUDIT_LOGS_COLLECTION).findOne({ action: "user.suspended", "subject.id": id }, { sort: { at: -1 }, projection: { data: 1, at: 1 } })
       : Promise.resolve(null),
+    openResetLinkOf(db, id, now),
   ]);
   const titles = new Map(
     (await db.collection<{ _id: ObjectId; title: string }>(PROJECTS_COLLECTION).find({ _id: { $in: [...new Set(jobs.map((j) => j.projectId.toHexString()))].map((p) => new ObjectId(p)) }, ownerId: id }, { projection: { title: 1 } }).toArray()).map((p) => [
@@ -318,6 +322,7 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
         ? { requestedAt: deletion.requestedAt.toISOString(), eraseAfter: eraseAfter.toISOString(), daysLeft: daysLeftUntil(eraseAfter, now), canRestore: eraseAfter.getTime() > now.getTime() }
         : null,
     suspension: suspension ? { reason: suspension.data?.reason ?? "", at: suspension.at.toISOString() } : null,
+    resetLink,
   };
 }
 

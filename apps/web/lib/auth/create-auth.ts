@@ -63,7 +63,8 @@ export function createAuth({ config, database, invites, plugins = [], logError =
     telemetry: { enabled: false },
     emailAndPassword: {
       enabled: true,
-      // No emails in V1: the invite list replaces verification (API.md §3.1).
+      // No verification emails in V1: the invite list replaces verification (API.md §3.1). The only email
+      // is F35's password reset, sent by our own route handler (A7), not by Better Auth.
       requireEmailVerification: false,
       minPasswordLength: SIGN_UP_LIMITS.passwordMin,
       maxPasswordLength: SIGN_UP_LIMITS.passwordMax,

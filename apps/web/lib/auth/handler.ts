@@ -1,10 +1,10 @@
-import { normalizeEmail, type LoginLock, type RateLimitResult } from "@bytereel/db";
+import { isResetTokenShape, normalizeEmail, type LoginLock, type RateLimitResult } from "@bytereel/db";
 import { findAllowedAuthEndpoint } from "./endpoints";
 import { AUTH_MESSAGES, SIGN_IN_LIMITS, SIGN_UP_LIMITS } from "./messages";
 
 // The /api/auth/* gatekeeper (docs/API.md §3). Every request passes these checks, in this order,
 // before Better Auth sees it:
-//   1. only the 6 documented endpoints (anything else: 404)
+//   1. only the 7 documented endpoints (anything else: 404)
 //   2. POST/PUT/PATCH/DELETE: Origin must be the app's own address (§3.6), and the body JSON
 //   3. sign-up (A1): 5 requests per 15 minutes per IP (§3.7), then a strict body check
 //      (name, email, password only; role/status/anything else: 400)
@@ -16,6 +16,14 @@ import { AUTH_MESSAGES, SIGN_IN_LIMITS, SIGN_UP_LIMITS } from "./messages";
 //   6. change-password (A5, F33): signed in, 5 per 15 minutes per user, strict body (currentPassword,
 //      newPassword 8–128, optional revokeOtherSessions which is FORCED to true: every other session
 //      is logged out), Better Auth's wrong-password answer gets our plain words
+//   7. request-password-reset (A7, F35, answered HERE, never by Better Auth): email switched on (else 503
+//      EMAIL_NOT_CONFIGURED), 10 per hour per IP, strict body { email }, 3 per hour per email (known or not),
+//      the app-wide daily limit (429 RESET_EMAIL_DAILY_LIMIT), then ALWAYS the same 200 { status: true }.
+//      Looking the email up and sending happen after the answer (`sendResetEmailLater`, Next's after()), so
+//      neither the answer nor its timing tells whether the email has an account.
+//   8. reset-password (A6, F35, answered HERE): 5 per 15 minutes per IP, strict body { token, newPassword
+//      8–128 }, then one transaction (resetPassword): link deleted (one-time), password set, every session
+//      deleted, login lock cleared, audit. A wrong, used or expired link → 400 INVALID_TOKEN.
 // Error bodies use Better Auth's shape { code, message } so the forms handle one shape.
 
 export interface AuthHandlerDeps {
@@ -35,6 +43,23 @@ export interface AuthHandlerDeps {
   getSessionUserId: (request: Request) => Promise<string | null>;
   /** F33 A5: counts one change-password attempt for this user. */
   hitChangePasswordLimit: (userId: string) => Promise<RateLimitResult>;
+  /** F35 A7 (ask for a reset email) and A6 (set the new password). */
+  passwordReset: {
+    /** Is sending switched on (RESEND_API_KEY, or the local outbox)? */
+    emailConfigured: () => boolean;
+    hitEmailIpLimit: (ip: string) => Promise<RateLimitResult>;
+    /** Per (lowercased) email, known or not; the counter stores only its hash. */
+    hitEmailLimit: (email: string) => Promise<RateLimitResult>;
+    /** Reset emails sent today (India day) and when that day ends. */
+    sentToday: () => Promise<{ sent: number; endsAt: Date }>;
+    /** The app-wide daily limit. */
+    dailyLimit: number;
+    /** Look the email up and send AFTER the answer (Next's after()). Never awaited here. */
+    sendResetEmailLater: (email: string) => void;
+    hitResetIpLimit: (ip: string) => Promise<RateLimitResult>;
+    /** The A6 transaction. False: unknown, used or expired link, or an account that can't reset. */
+    resetPassword: (token: string, newPassword: string) => Promise<boolean>;
+  };
   /** The account lock counters on `user` (packages/db login-guard). */
   loginGuard: {
     getLock: (email: string) => Promise<LoginLock>;
@@ -64,6 +89,9 @@ export async function handleAuthRequest(request: Request, deps: AuthHandlerDeps)
   if (endpoint.id === "A1") return signUp(request, deps);
   if (endpoint.id === "A2") return signIn(request, deps);
   if (endpoint.id === "A5") return changePassword(request, deps);
+  // F35: answered here, never forwarded (Better Auth's own versions are disabled).
+  if (endpoint.id === "A7") return requestPasswordReset(request, deps);
+  if (endpoint.id === "A6") return resetPassword(request, deps);
   if (endpoint.id === "A4") {
     const limit = await deps.hitGetSessionLimit(clientIp(request.headers, deps.trustForwardedFor));
     if (!limit.allowed) return tooManyAttempts(limit.retryAfterSeconds);
@@ -136,6 +164,79 @@ async function changePassword(request: Request, deps: AuthHandlerDeps): Promise<
   if (response.ok) return response;
   if (response.status === 400 && (await errorCodeOf(response)) === "INVALID_PASSWORD") return authError(400, "INVALID_PASSWORD", AUTH_MESSAGES.INVALID_PASSWORD);
   return response;
+}
+
+/** A7 ask for a reset email (F35). The same 200 for every valid email: nothing here depends on whether it has an account. */
+async function requestPasswordReset(request: Request, deps: AuthHandlerDeps): Promise<Response> {
+  const reset = deps.passwordReset;
+  if (!reset.emailConfigured()) return authError(503, "EMAIL_NOT_CONFIGURED", AUTH_MESSAGES.EMAIL_NOT_CONFIGURED);
+  const ipLimit = await reset.hitEmailIpLimit(clientIp(request.headers, deps.trustForwardedFor));
+  if (!ipLimit.allowed) return tooManyResetRequests(ipLimit.retryAfterSeconds);
+
+  const body = await readJsonBody(request);
+  if (body instanceof Response) return body;
+  const checked = checkResetRequestBody(body.value);
+  if (!checked.ok) return authError(checked.status, checked.code, checked.message);
+  const { email } = checked.value;
+
+  const emailLimit = await reset.hitEmailLimit(email);
+  if (!emailLimit.allowed) return tooManyResetRequests(emailLimit.retryAfterSeconds);
+  const today = await reset.sentToday();
+  if (today.sent >= reset.dailyLimit) {
+    const retryAfter = Math.max(1, Math.ceil((today.endsAt.getTime() - Date.now()) / 1000));
+    return authError(429, "RESET_EMAIL_DAILY_LIMIT", AUTH_MESSAGES.RESET_EMAIL_DAILY_LIMIT, { "Retry-After": String(retryAfter) });
+  }
+  reset.sendResetEmailLater(email);
+  return Response.json({ status: true }, { status: 200, headers: { "Cache-Control": "no-store" } });
+}
+
+/** A6 set a new password with a reset link (F35). */
+async function resetPassword(request: Request, deps: AuthHandlerDeps): Promise<Response> {
+  const limit = await deps.passwordReset.hitResetIpLimit(clientIp(request.headers, deps.trustForwardedFor));
+  if (!limit.allowed) return tooManyAttempts(limit.retryAfterSeconds);
+
+  const body = await readJsonBody(request);
+  if (body instanceof Response) return body;
+  const checked = checkResetPasswordBody(body.value);
+  if (!checked.ok) return authError(checked.status, checked.code, checked.message);
+
+  const done = await deps.passwordReset.resetPassword(checked.value.token, checked.value.newPassword);
+  if (!done) return authError(400, "INVALID_TOKEN", AUTH_MESSAGES.INVALID_TOKEN);
+  return Response.json({ status: true }, { status: 200, headers: { "Cache-Control": "no-store" } });
+}
+
+type CheckedBody<T> = { ok: true; value: T } | { ok: false; status: 400; code: string; message: string };
+
+/** A7 body: exactly `email` (valid, ≤ 254, lowercased). */
+export function checkResetRequestBody(body: unknown): CheckedBody<{ email: string }> {
+  const fail = (code: string, message: string): CheckedBody<{ email: string }> => ({ ok: false, status: 400, code, message });
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return fail("INVALID_INPUT", AUTH_MESSAGES.INVALID_INPUT);
+  const record = body as Record<string, unknown>;
+  const extra = Object.keys(record).filter((k) => k !== "email");
+  if (extra.length > 0) return fail("INVALID_INPUT", `These fields can't be sent: ${extra.slice(0, 5).join(", ")}.`);
+  const email = normalizeEmail(typeof record.email === "string" ? record.email : "");
+  if (!email.ok) return fail("INVALID_EMAIL", AUTH_MESSAGES.INVALID_EMAIL);
+  return { ok: true, value: { email: email.email } };
+}
+
+/** A6 body: exactly `token` (43 characters of base64url, else INVALID_TOKEN) and `newPassword` (8–128). */
+export function checkResetPasswordBody(body: unknown): CheckedBody<{ token: string; newPassword: string }> {
+  const fail = (code: string, message: string): CheckedBody<{ token: string; newPassword: string }> => ({ ok: false, status: 400, code, message });
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return fail("INVALID_INPUT", AUTH_MESSAGES.INVALID_INPUT);
+  const record = body as Record<string, unknown>;
+  const extra = Object.keys(record).filter((k) => k !== "token" && k !== "newPassword");
+  if (extra.length > 0) return fail("INVALID_INPUT", `These fields can't be sent: ${extra.slice(0, 5).join(", ")}.`);
+  if (typeof record.token !== "string") return fail("INVALID_INPUT", AUTH_MESSAGES.INVALID_INPUT);
+  if (!isResetTokenShape(record.token)) return fail("INVALID_TOKEN", AUTH_MESSAGES.INVALID_TOKEN);
+  const next = record.newPassword;
+  if (typeof next !== "string") return fail("INVALID_INPUT", AUTH_MESSAGES.PASSWORD_LENGTH);
+  if (next.length < SIGN_UP_LIMITS.passwordMin) return fail("PASSWORD_TOO_SHORT", AUTH_MESSAGES.PASSWORD_LENGTH);
+  if (next.length > SIGN_UP_LIMITS.passwordMax) return fail("PASSWORD_TOO_LONG", AUTH_MESSAGES.PASSWORD_LENGTH);
+  return { ok: true, value: { token: record.token, newPassword: next } };
+}
+
+function tooManyResetRequests(retryAfterSeconds: number): Response {
+  return authError(429, "TOO_MANY_ATTEMPTS", AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS, { "Retry-After": String(retryAfterSeconds) });
 }
 
 export type ChangePasswordBody = { currentPassword: string; newPassword: string };
