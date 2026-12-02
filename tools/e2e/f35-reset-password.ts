@@ -178,7 +178,7 @@ async function emailLinkFor(t: Tester): Promise<string | null> {
 
 async function main(): Promise<void> {
   await ensureIndexes(db, indexesForFeatures(["F07", "F08"]));
-  await db.collection("rateLimits").deleteMany({ _id: { $regex: "^reset-email-day:" } });
+  await db.collection<{ _id: string }>("rateLimits").deleteMany({ _id: { $regex: "^reset-email-day:" } });
 
   const c = await signUp("creator", "Chitra Creator");
   const admin = await signUp("admin", "Founder Admin");
@@ -367,7 +367,7 @@ async function main(): Promise<void> {
     `at 50: 429 RESET_EMAIL_DAILY_LIMIT 'Too many reset emails today. Try again tomorrow or contact us at ${SITE.contactEmail}.' for every email, nothing sent`,
     [capped, cappedUnknown].every((r) => r.status === 429 && r.json.code === "RESET_EMAIL_DAILY_LIMIT" && r.json.message === `Too many reset emails today. Try again tomorrow or contact us at ${SITE.contactEmail}.`) && (await newMails(0, 0)).length === 0 && (await dayCounter()) === 50,
   );
-  await db.collection("rateLimits").deleteOne({ _id: key } as never);
+  await db.collection<{ _id: string }>("rateLimits").deleteOne({ _id: key });
 
   // ---------- not switched on (the second server) ----------
   const off = await requestReset(c.email, offBase);
