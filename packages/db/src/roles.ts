@@ -5,7 +5,7 @@
 //   - admin:   everything a manager can + change roles (I16). The first admin comes from the ops command
 //     `npm run db -- make-admin`.
 // "Staff" = manager or admin. Future admin features (F35, F36) are admin-only unless the founder decides
-// otherwise per feature.
+// otherwise per feature. No database code here: client components import it as `@bytereel/db/roles`.
 
 export const USER_ROLES = ["creator", "manager", "admin"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -18,11 +18,7 @@ export function toUserRole(value: unknown): UserRole {
   return value === "admin" || value === "manager" ? value : "creator";
 }
 
-/** Manager or admin. */
+/** Manager or admin: the one definition of "staff" (the API pipeline and the admin page both use it). */
 export function isStaffRole(role: UserRole): boolean {
   return role === "admin" || role === "manager";
-}
-
-export function isUserRole(value: unknown): value is UserRole {
-  return (USER_ROLES as readonly unknown[]).includes(value);
 }

@@ -602,6 +602,8 @@ export {
   OWNER_SCOPED_COLLECTIONS,
   requestAccountDeletion,
   restoreAccount,
+  AccountStateChangedError,
+  isLastActiveAdmin,
   updateUserDefaults,
   UpdateMeBodySchema,
   type AccountDeletionResult,
@@ -646,7 +648,7 @@ export {
   type MonthCost,
   type SetUserStatusResult,
 } from "./admin";
-export { isStaffRole, isUserRole, STAFF_ROLES, toUserRole, USER_ROLES, type UserRole } from "./roles";
+export { isStaffRole, STAFF_ROLES, toUserRole, USER_ROLES, type UserRole } from "./roles";
 export {
   COST_PROVIDERS,
   costCallLog,

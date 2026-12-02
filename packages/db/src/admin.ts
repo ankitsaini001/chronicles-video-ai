@@ -1,5 +1,5 @@
 import { type ClientSession, type Db, type Document, ObjectId } from "mongodb";
-import { DELETION_REQUESTS_COLLECTION, restoreAccount, type DeletionRequestDocument, type UserStatus } from "./account";
+import { AccountStateChangedError, DELETION_REQUESTS_COLLECTION, restoreAccount, type DeletionRequestDocument, type UserStatus } from "./account";
 import { ADMIN_PAGE, AdminActionError, afterCursor, DAY_MS, decodeAdminCursor, encodeAdminCursor, escapeRegex, toObjectId } from "./admin-common";
 import { monthCostsOf } from "./admin-costs";
 import { ALLOWLIST_COLLECTION, normalizeEmail, type AllowlistEntry } from "./allowlist";
@@ -373,14 +373,13 @@ export async function setUserStatus(
   } else if (current.status === "deleting") {
     const request = await pendingDeletion(db, id);
     if (!request || !request.eraseAfter || request.eraseAfter.getTime() <= now.getTime()) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.ERASE_DUE, { reason: "erase_due" });
-    // F34 review N2: the restore also clears the login lock (like reactivate). It returns false, or throws a
-    // plain Error, when the request or the user changed meanwhile → "changed" (409), never a 500.
+    // F34 review N2: the restore also clears the login lock (like reactivate). It returns false, or throws
+    // AccountStateChangedError, when the request or the user changed meanwhile → "changed" (409), never a 500.
     let restored = false;
     try {
       restored = await restoreAccount(db, { requestId: request._id, ownerId: id, now, via: "admin", actorId: adminId, clearLoginLock: true });
     } catch (error) {
-      // Only restoreAccount's own plain Error ("not in the deleting state any more"); database errors go on.
-      if (!(error instanceof Error) || Object.getPrototypeOf(error) !== Error.prototype) throw error;
+      if (!(error instanceof AccountStateChangedError)) throw error;
       restored = false;
     }
     if (!restored) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });

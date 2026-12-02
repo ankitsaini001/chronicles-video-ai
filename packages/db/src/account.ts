@@ -16,6 +16,7 @@ import { hashRateLimitSubject, RATE_LIMITS_COLLECTION } from "./rate-limit";
 import { CAPTION_OVERRIDES_COLLECTION } from "./caption-fixes";
 import { PLAN_VERSIONS_COLLECTION, STORYBOARD_APPROVALS_COLLECTION } from "./collections";
 import { RENDERS_COLLECTION } from "./renders";
+import { toUserRole } from "./roles";
 import { REVISIONS_COLLECTION } from "./revisions";
 import { SPEECH_ARTIFACTS_COLLECTION } from "./speech-artifacts";
 import { USAGE_COUNTERS_COLLECTION } from "./usage-counters";
@@ -55,6 +56,8 @@ export const ACCOUNT_MESSAGES = {
   WRONG_PASSWORD: "Your password is incorrect.",
   CONFIRM: 'Type DELETE to confirm.',
   NOT_ACTIVE: "This account is already closed.",
+  /** F34 review (round 2): the last active admin can't close their account in the app. */
+  LAST_ADMIN: "You're the only admin. Make someone else an admin first.",
 } as const;
 
 /** Every collection whose documents carry the user's `ownerId` and are deleted at the erase (§6.7). */
@@ -169,12 +172,26 @@ export async function updateUserDefaults(db: Db, userId: string, body: UpdateMeB
 
 // ---------- B3 ----------
 
-/** B3 refused: a post is being published (409 INVALID_STATE) or the account is not active any more. */
+/**
+ * B3 refused (409 INVALID_STATE): a post is being published, the account is not active any more, or it is
+ * the last active admin (F34 round 2: "You're the only admin. Make someone else an admin first.").
+ */
 export class AccountDeletionError extends Error {
   override name = "AccountDeletionError";
-  constructor(readonly code: "POST_IN_FLIGHT" | "NOT_ACTIVE") {
-    super(code === "POST_IN_FLIGHT" ? ACCOUNT_MESSAGES.POST_IN_FLIGHT : ACCOUNT_MESSAGES.NOT_ACTIVE);
+  constructor(readonly code: "POST_IN_FLIGHT" | "NOT_ACTIVE" | "LAST_ADMIN") {
+    super(ACCOUNT_MESSAGES[code]);
   }
+}
+
+/**
+ * True when this user is an `admin` and no OTHER active admin exists (F34 round 2). Read inside B3's
+ * transaction. Two admins closing their accounts at the very same moment could both pass (two reads, no
+ * shared write): an accepted risk, the way back is `restore-account` (30 days) or `make-admin`.
+ */
+export async function isLastActiveAdmin(db: Db, user: { _id: ObjectId; role?: unknown }, session?: ClientSession): Promise<boolean> {
+  if (toUserRole(user.role) !== "admin") return false;
+  const others = await users(db).countDocuments({ _id: { $ne: user._id }, role: "admin", status: "active" }, { limit: 1, ...(session ? { session } : {}) });
+  return others === 0;
 }
 
 /** B3's 202 answer (API.md B3). */
@@ -198,7 +215,15 @@ export function eraseAfterOf(requestedAt: Date): Date {
  */
 export async function requestAccountDeletion(
   db: Db,
-  input: { ownerId: string; now?: Date; idempotencyLock?: IdempotencyLock | null; /** Code review ops gap: the team's command for a user who emailed in. */ via?: "ops_cli" },
+  input: {
+    ownerId: string;
+    now?: Date;
+    idempotencyLock?: IdempotencyLock | null;
+    /** Code review ops gap: the team's command for a user who emailed in. */
+    via?: "ops_cli";
+    /** The ops command only (it prints a warning first): close the last active admin's account anyway. */
+    allowLastAdmin?: boolean;
+  },
 ): Promise<AccountDeletionResult> {
   const now = input.now ?? new Date();
   const ownerId = oid(input.ownerId);
@@ -207,8 +232,10 @@ export async function requestAccountDeletion(
   try {
     await session.withTransaction(async () => {
       result = null;
-      const user = await users(db).findOne({ _id: ownerId }, { session, projection: { status: 1 } });
+      const user = await users(db).findOne({ _id: ownerId }, { session, projection: { status: 1, role: 1 } });
       if (!user || user.status !== "active") throw new AccountDeletionError("NOT_ACTIVE");
+      // F34 round 2: the app never closes the last active admin's account (nobody could change roles any more).
+      if (!input.allowLastAdmin && (await isLastActiveAdmin(db, user, session))) throw new AccountDeletionError("LAST_ADMIN");
       // F30 review MUST: never while a post is being published (the running job could post afterwards).
       if (await hasPostInFlight(db, { ownerId }, session)) throw new AccountDeletionError("POST_IN_FLIGHT");
 
@@ -308,7 +335,8 @@ export async function findPendingAccountDeletion(db: Db, email: string): Promise
  * `via: admin` with the admin as `actorId`). Only while the request is pending and BEFORE `eraseAfter`.
  * One transaction: user → `active`, request → `cancelled`, audit `account.restored`. Cancelled posts stay
  * cancelled; Instagram must be connected again. False when it changed meanwhile. `clearLoginLock` (F34
- * review N2, the admin page): the login lock is cleared too, like a reactivate.
+ * review N2, the admin page): the login lock is cleared too, like a reactivate. Throws
+ * `AccountStateChangedError` when the request was cancelled but the user is not `deleting` any more.
  */
 export async function restoreAccount(
   db: Db,
@@ -328,7 +356,7 @@ export async function restoreAccount(
       if (!request) return;
       const unlock = input.clearLoginLock ? { lockedUntil: null, failedLoginCount: 0 } : {};
       const user = await users(db).updateOne({ _id: input.ownerId, status: "deleting" }, { $set: { status: "active", ...unlock, updatedAt: now } }, { session });
-      if (user.modifiedCount !== 1) throw new Error("The account is not in the deleting state any more; nothing was changed.");
+      if (user.modifiedCount !== 1) throw new AccountStateChangedError();
       await db
         .collection(AUDIT_LOGS_COLLECTION)
         .insertOne(
@@ -341,6 +369,14 @@ export async function restoreAccount(
     await session.endSession();
   }
   return done;
+}
+
+/** The restore found the user no longer `deleting` (changed meanwhile); the transaction rolls back. */
+export class AccountStateChangedError extends Error {
+  override name = "AccountStateChangedError";
+  constructor() {
+    super("The account is not in the deleting state any more; nothing was changed.");
+  }
 }
 
 /** Founder's own test (ops CLI): a PENDING request's `eraseAfter` → now, so the next daily run erases it. False when it changed meanwhile. */

@@ -13,7 +13,10 @@ import { sendJobCancelled } from "../plan/jobs";
 // a post is being published; status `deleting`, sessions gone, open posts cancelled, jobs asked to
 // stop, the 30-day request) → after the commit: the Instagram connection document is deleted (Meta's
 // rule) and the cancelled waiting publish jobs get their `job.cancelled` event. Answer 202 with the
-// session cookie cleared. A wrong password is 403 FORBIDDEN `wrong_password`.
+// session cookie cleared. A wrong password is 403 FORBIDDEN `wrong_password`. F34 round 2: the last active
+// admin is refused 409 INVALID_STATE `last_admin` ("You're the only admin. Make someone else an admin first.").
+
+const REFUSAL_REASONS = { POST_IN_FLIGHT: "post_publishing", NOT_ACTIVE: "not_active", LAST_ADMIN: "last_admin" } as const;
 
 /** True when `password` is this user's password (their Better Auth `credential` account). */
 export async function isCorrectPassword(db: Db, userId: string, password: string): Promise<boolean> {
@@ -44,7 +47,7 @@ export async function deleteAccount(
     result = await requestAccountDeletion(db, { ownerId: input.userId, idempotencyLock: input.idempotencyLock });
   } catch (error) {
     if (error instanceof AccountDeletionError) {
-      throw new ApiProblem(409, "INVALID_STATE", error.message, { reason: error.code === "POST_IN_FLIGHT" ? "post_publishing" : "not_active" });
+      throw new ApiProblem(409, "INVALID_STATE", error.message, { reason: REFUSAL_REASONS[error.code] });
     }
     throw error;
   }

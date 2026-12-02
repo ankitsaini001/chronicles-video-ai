@@ -13,6 +13,7 @@
     "./languages": "./src/languages.ts",
     "./post-caption": "./src/post-caption.ts",
     "./post-schedule": "./src/post-schedule.ts",
+    "./roles": "./src/roles.ts",
     "./voices": "./src/voices.ts"
   },
   "dependencies": {

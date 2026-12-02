@@ -31,6 +31,7 @@ import {
   removeInvite,
   requestAccountDeletion,
   restoreAccount,
+  isLastActiveAdmin,
   type PostDocument,
 } from "@bytereel/db";
 import { loadLocalEnvFile } from "@bytereel/pipeline/config/config";
@@ -354,7 +355,7 @@ async function accountDeletionCommand(db: ReturnType<typeof getDb>, parsed: Extr
  * `account.deletion_requested` with `via: ops_cli`. Prints the plan; writes only with --apply.
  */
 async function deleteAccountCommand(db: ReturnType<typeof getDb>, parsed: Extract<Parsed, { command: "delete-account" }>, env: NodeJS.ProcessEnv, print: Print): Promise<number> {
-  const user = await db.collection<{ _id: ObjectId; email: string; status: string }>("user").findOne({ email: parsed.email }, { projection: { email: 1, status: 1 } });
+  const user = await db.collection<{ _id: ObjectId; email: string; status: string; role?: string }>("user").findOne({ email: parsed.email }, { projection: { email: 1, status: 1, role: 1 } });
   if (!user) {
     print([`No account with the email ${parsed.email} in ${db.databaseName}. Nothing changed.`]);
     return 1;
@@ -370,6 +371,13 @@ async function deleteAccountCommand(db: ReturnType<typeof getDb>, parsed: Extrac
     "Plan: exactly what Settings → Delete account does: logged out everywhere, can't log in, open posts cancelled, jobs asked to stop,",
     "  Instagram connection deleted; everything erased after 30 days (restore within them with restore-account).",
   ]);
+  // F34 round 2: the app refuses this for the last active admin; the ops command still does it, with a warning.
+  if (await isLastActiveAdmin(db, user)) {
+    print([
+      `Warning: ${user.email} is the only active admin. Afterwards nobody can change roles in the app.`,
+      "  Make someone else an admin first (npm run db -- make-admin <email>), or undo this within 30 days (restore-account).",
+    ]);
+  }
   if (flying) {
     print(["A post is being published to Instagram right now. Please try again in a few minutes. Nothing changed."]);
     return 1;
@@ -380,7 +388,7 @@ async function deleteAccountCommand(db: ReturnType<typeof getDb>, parsed: Extrac
   }
   let result;
   try {
-    result = await requestAccountDeletion(db, { ownerId: user._id.toHexString(), via: "ops_cli" });
+    result = await requestAccountDeletion(db, { ownerId: user._id.toHexString(), via: "ops_cli", allowLastAdmin: true });
   } catch (error) {
     if (error instanceof AccountDeletionError) {
       print([`Refused: ${error.message} Nothing changed.`]);

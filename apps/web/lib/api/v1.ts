@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { RateLimitResult, RateLimitRule } from "@bytereel/db";
+import { isStaffRole } from "@bytereel/db/roles";
 import { isSameOrigin } from "../auth/handler";
 import type { SessionUser } from "../auth/session";
 
@@ -195,7 +196,7 @@ export type EndpointAccess = "staff" | "admin";
 /** May this role use an endpoint with this `access`? (No `access`: any signed-in user.) */
 export function roleAllows(access: EndpointAccess | undefined, role: SessionUser["role"]): boolean {
   if (access === "admin") return role === "admin";
-  if (access === "staff") return role === "admin" || role === "manager";
+  if (access === "staff") return isStaffRole(role);
   return true;
 }
 

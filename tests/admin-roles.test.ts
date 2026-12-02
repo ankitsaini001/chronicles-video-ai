@@ -1,6 +1,23 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { ADMIN_MESSAGES, AdminActionError, API_RATE_LIMITS, costPerUser, costSummary, isStaffRole, setUserRole, setUserStatus, toUserRole, USER_COST_ROWS_MAX } from "@bytereel/db";
+import {
+  ACCOUNT_MESSAGES,
+  AccountDeletionError,
+  AccountStateChangedError,
+  ADMIN_MESSAGES,
+  AdminActionError,
+  API_RATE_LIMITS,
+  costPerUser,
+  costSummary,
+  isLastActiveAdmin,
+  isStaffRole,
+  requestAccountDeletion,
+  restoreAccount,
+  setUserRole,
+  setUserStatus,
+  toUserRole,
+  USER_COST_ROWS_MAX,
+} from "@bytereel/db";
 import { ObjectId } from "mongodb";
 import { describe, expect, it } from "vitest";
 import { SetRoleBodySchema } from "../apps/web/lib/admin/api";
@@ -233,7 +250,18 @@ describe("I6 restore via admin (review N2)", () => {
     expect(await refusal(setUserStatus(f.db, { adminId: ADMIN_ID, userId: TARGET_ID, status: "active" }))).toEqual({ code: "INVALID_STATE", reason: "changed", message: ADMIN_MESSAGES.CHANGED });
   });
 
-  it("the user changed meanwhile (restore throws its plain Error) → 409 changed, not a 500", async () => {
+  it("restoreAccount throws AccountStateChangedError when the user is no longer deleting", async () => {
+    let f: ReturnType<typeof fakeDb>;
+    f = fakeDb({ status: "deleting" }, {
+      request: () => {
+        f.target.status = "active";
+        return request();
+      },
+    });
+    await expect(restoreAccount(f.db, { requestId: new ObjectId(), ownerId: new ObjectId(TARGET_ID), via: "admin" })).rejects.toBeInstanceOf(AccountStateChangedError);
+  });
+
+  it("the user changed meanwhile (restore throws AccountStateChangedError) → 409 changed, not a 500", async () => {
     let f: ReturnType<typeof fakeDb>;
     f = fakeDb({ status: "deleting" }, {
       request: () => {
@@ -242,6 +270,64 @@ describe("I6 restore via admin (review N2)", () => {
       },
     });
     expect(await refusal(setUserStatus(f.db, { adminId: ADMIN_ID, userId: TARGET_ID, status: "active" }))).toMatchObject({ code: "INVALID_STATE", reason: "changed" });
+  });
+});
+
+describe("B3: the last active admin can't close their account (round 2 review SHOULD 1)", () => {
+  type Person = { _id: ObjectId; role?: string; status: string };
+  const me = new ObjectId(ADMIN_ID);
+  /** A fake database for B3's transaction: the users, plus empty posts / jobs / sessions. */
+  function deletionDb(people: Person[]) {
+    const writes: string[] = [];
+    const collection = (name: string) => ({
+      findOne: async (filter: { _id?: ObjectId }) => (name === "user" ? (people.find((p) => filter._id && p._id.equals(filter._id)) ?? null) : null),
+      countDocuments: async (filter: { _id: { $ne: ObjectId }; role: string; status: string }) =>
+        people.filter((p) => !p._id.equals(filter._id.$ne) && p.role === filter.role && p.status === filter.status).length,
+      updateOne: async (filter: { _id: ObjectId; status: string }, update: { $set: Record<string, unknown> }) => {
+        writes.push(`${name}.updateOne`);
+        const p = people.find((x) => x._id.equals(filter._id) && x.status === filter.status);
+        if (!p) return { modifiedCount: 0 };
+        Object.assign(p, update.$set);
+        return { modifiedCount: 1 };
+      },
+      find: () => ({ toArray: async () => [] }),
+      deleteMany: async () => void writes.push(`${name}.deleteMany`),
+      updateMany: async () => void writes.push(`${name}.updateMany`),
+      insertOne: async () => void writes.push(`${name}.insertOne`),
+    });
+    const session = { withTransaction: async (fn: () => Promise<void>) => fn(), endSession: async () => undefined };
+    return { db: { client: { startSession: () => session }, collection } as never, writes, people };
+  }
+
+  it("the only admin → AccountDeletionError LAST_ADMIN 'You're the only admin. Make someone else an admin first.', nothing written", async () => {
+    const f = deletionDb([{ _id: me, role: "admin", status: "active" }, { _id: new ObjectId(), role: "manager", status: "active" }]);
+    const error = await requestAccountDeletion(f.db, { ownerId: ADMIN_ID }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AccountDeletionError);
+    expect(error).toMatchObject({ code: "LAST_ADMIN", message: "You're the only admin. Make someone else an admin first." });
+    expect(ACCOUNT_MESSAGES.LAST_ADMIN).toBe("You're the only admin. Make someone else an admin first.");
+    expect(f.writes).toEqual([]);
+    expect(f.people[0]!.status).toBe("active");
+  });
+
+  it("another admin who isn't active doesn't count", async () => {
+    const f = deletionDb([{ _id: me, role: "admin", status: "active" }, { _id: new ObjectId(), role: "admin", status: "suspended" }, { _id: new ObjectId(), role: "admin", status: "deleting" }]);
+    expect(await requestAccountDeletion(f.db, { ownerId: ADMIN_ID }).catch((e: unknown) => (e as AccountDeletionError).code)).toBe("LAST_ADMIN");
+  });
+
+  it("with a second active admin it's allowed (deleting, the 30-day request)", async () => {
+    const f = deletionDb([{ _id: me, role: "admin", status: "active" }, { _id: new ObjectId(), role: "admin", status: "active" }]);
+    const out = await requestAccountDeletion(f.db, { ownerId: ADMIN_ID });
+    expect(out.answer.status).toBe("pending");
+    expect(f.people[0]!.status).toBe("deleting");
+    expect(f.writes).toContain("deletionRequests.insertOne");
+  });
+
+  it("the ops command may close the last admin (allowLastAdmin; it prints a warning); creators and managers are never 'the last admin'", async () => {
+    const f = deletionDb([{ _id: me, role: "admin", status: "active" }]);
+    expect((await requestAccountDeletion(f.db, { ownerId: ADMIN_ID, via: "ops_cli", allowLastAdmin: true })).answer.status).toBe("pending");
+    const g = deletionDb([{ _id: me, role: "manager", status: "active" }]);
+    expect(await isLastActiveAdmin(g.db, { _id: me, role: "manager" })).toBe(false);
+    expect((await requestAccountDeletion(g.db, { ownerId: ADMIN_ID })).answer.status).toBe("pending");
   });
 });
 
