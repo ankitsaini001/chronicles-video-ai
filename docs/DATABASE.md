@@ -389,7 +389,7 @@ Your own entry, added in F07 before any admin exists, looks like this (Q14): `{ 
 - **Which IP (F08):** on Vercel the IP comes from `X-Forwarded-For`, which Vercel writes itself. Anywhere else (your computer, a plain `next start`) that header is whatever the caller sent, so it is ignored and all requests share one counter (`untrusted-network`); a made-up address never buys extra attempts. The code: `packages/db/src/rate-limit.ts` (counters) and `apps/web/lib/auth/handler.ts` (which IP).
 - A plain hash of an IP address could be guessed back by trying every IP; we accept that because a counter lives at most one hour.
 
-**As built (F35):** the password-reset counters `reset-password-ip` (A6, 5 / 15 min), `reset-email-ip` (A7, 10 / hour), `reset-email-email` (A7, 3 / hour per lowercased email, known or not; hashed like every subject) and **the app-wide daily cap of reset emails**: one counter per India (IST) day, `_id: "reset-email-day:app:<YYYY-MM-DD>"`, `count` = emails really sent that day, `expiresAt` = the next midnight IST. It is read before A7 answers (50 or more → 429) and taken atomically before each email (`count < 50` in the filter; at the cap the upsert's duplicate `_id` is refused = full); a failed send gives the place back (`count − 1`).
+**As built (F35):** the password-reset counters `reset-password-ip` (A6, 5 / 15 min), `reset-email-ip` (A7, 10 / hour), `reset-email-email-24h` (A7, per lowercased email, known or not, in a fixed 24-hour window; the limit is the admin's setting `emails.resetPerAddressPer24h`, default 3; hashed like every subject; named `reset-email-email` with a 1-hour window before the founder's change of 2026-12-02, renamed so the two windows never share a counter) and **the app-wide daily cap of reset emails**: one counter per India (IST) day, `_id: "reset-email-day:app:<YYYY-MM-DD>"`, `count` = emails really sent that day, `expiresAt` = the next midnight IST. It is read before A7 answers (at or above the admin's daily limit `emails.resetPerDayApp`, default 50 → 429; a limit lowered below today's count stops today's emails) and taken atomically before each email (`count < limit` in the filter; at the cap the upsert's duplicate `_id` is refused = full); a failed send gives the place back (`count − 1`).
 
 **Indexes:** TTL on `expiresAt` (`expireAfterSeconds: 0`). The `_id` itself is the lookup key, so no other index is needed.
 
@@ -804,6 +804,7 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 
 **Rules:** append-only. No automatic expiry in V1. On account deletion the entries are **anonymized**, not deleted (§6.7).
 **As built (F34):** admin changes (founder decision: changes, not page views): `allowlist.added` / `allowlist.removed` (`actorId` = the admin, `subject: { type: "allowlist", id }`, no email), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"` with the admin or manager as `actorId`, or `"ops_cli"` with `actorId: null`), `user.role_changed` (I16, F34 round 2: `actorId` = the admin, `data: { from, to }` with the roles `creator` / `manager` / `admin`, no email; only when the role really changes), `user.made_admin` (`actorId: null`, `data.via: "ops_cli"`); `subject: { type: "user", id }` for the user actions. `actorId` is whoever made the change, a manager too (managers can do every change except the role). The admin page reads the latest `user.suspended` entry of a user (I5) without an index (a small collection, read for one user at a time).
+**As built (F35, settings):** `settings.updated` (I12; `actorId` = the admin, `subject: { type: "settings", id: "global" }`, `data: { from: { emails: {…} }, to: { emails: {…} } }` with only the changed fields).
 **As built (F35):** `user.password_reset_email_sent` (`actorId: null`, the email was asked for anonymously; no address, no token), `user.password_reset_link_created` (I7, `actorId` = the admin, no token) and `user.password_reset` (A6, `actorId` = the user, `data.via: "email" | "admin"`); `subject: { type: "user", id }`.
 **As built (F28):** also `instagram.connected` and `instagram.disconnected` (`subject: { type: "instagramConnection", id }`, no token). **As built (F20):** the first entry type is `storyboard.approved` (`subject: { type: "planVersion", id }`, `data: { projectId, approvalId }`), written in the D8 transaction. Created in F20.
 
@@ -838,6 +839,26 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 | `updatedAt`, `updatedBy` | date, ObjectId | Last change and by which admin | Auto |
 
 **Rules:** only admins change it (I12); the change is audit-logged. Never holds API keys (those are environment variables).
+
+**As built (F35, founder 2026-12-02): only the `emails` section so far**; F36 adds `maintenance`, `limits`, `ceilings`, `models` and `voices` to the same document. Code: `packages/db/src/settings.ts`.
+```js
+{
+  _id: "global",
+  version: 2,
+  emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 },
+  updatedAt: ISODate("2026-12-02T10:00:00.000Z"),
+  updatedBy: ObjectId("67330a009f1e4b2a7c0d0001")
+}
+```
+| Field | Type | Meaning | Default |
+|---|---|---|---|
+| `emails.resetPerAddressPer24h` | int 1–10 | Password-reset emails one email address may ask for (A7) in a fixed 24-hour window, counted the same for addresses with and without an account | 3 |
+| `emails.resetPerDayApp` | int 0–100 | Password-reset emails the whole app sends per India day; **0 switches reset by email off** (A7 `503 EMAIL_RESET_OFF`); 100 = Resend's free daily limit | 50 |
+
+- **No document yet** (nobody saved) → `version: 0` and the defaults; a missing or out-of-range stored field → its default. A7 uses `readSettingsOrDefaults`: if the read fails, the defaults (and a log line).
+- **No cache** (unlike the 60 s planned above): A7 is rare and rate limited, so it reads the document on every request and a save applies at once. F36 may add the cache when hotter paths (every generation) read it.
+- **Saving (I12):** ONE transaction: the conditional write on `version` (the version the page read → +1; the first save inserts `version: 1`, a second first save hits the duplicate `_id`) + audit `settings.updated` (§4.16). Another admin's save in between → `409 STALE_VERSION`. The same values → nothing written, no audit.
+- The per-IP limit of A7 (10 / hour) is fixed in code, not a setting.
 
 **Indexes:** none needed (one document).
 
@@ -1430,6 +1451,7 @@ The checks (is this still the current version? is the job slot free? quota left?
 | 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted (+ F35: open reset links deleted) + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days). **As built (F33):** refused while a post is `publishing`/`outcome_unknown` (checked inside); also the waiting publish jobs → `cancelled`, projects on their publish step → `video_ready`, audit, and the Idempotency-Key answer saved inside | A half-deleted account that can still log in or post |
 | 18a | **Set a new password with a reset link** | A6 · F35 | reset row deleted (one-time) + the account checked (`active`/`suspended`) + `account.password` set + **every** session of the user deleted + `failedLoginCount = 0`, `lockedUntil = null` + audit `user.password_reset { via }` | A used link that works again, a new password while old sessions stay logged in, or a reset that leaves the account locked |
 | 18b | **Create a reset link** | A7, I7 · F35 | the guarded user write (`active`/`suspended`, `updatedAt`) + the new row inserted; I7 also deletes the older rows + audit `user.password_reset_link_created` in the same transaction; A7 deletes the older rows only after the email was sent (review NICE 3) | A link for an account being deleted, or two live links for one user |
+| 18c | **Save the settings** | I12 · F35 | the conditional write on `settings.version` (+1; the first save inserts version 1) + audit `settings.updated { from, to }` | Two admins overwriting each other, or a change without its audit entry |
 | 18 | **A job finishes** (the last step of every background job, and the stuck-job sweeper) | Inngest functions · F15 onwards | job final state (`succeeded`/`failed`/`needs_input`/`cancelled`) + project state + clear `activeJobId` + project pointers (e.g. `currentPlanVersionId`, `currentRenderId`) + notification. A short transaction: only these few writes | A finished job while the project still shows "working" forever, or a new video the project doesn't point to |
 
 ### 7.3 Other safety tools (no transaction needed)

@@ -311,9 +311,11 @@ paths:
       description: >-
         A7 (F35; answered by our route handler, never by Better Auth). ALWAYS answers 200 { status: true } for a valid
         email, whether or not it has an account; the lookup and the email (Resend) happen after the answer. Only active
-        or suspended accounts get an email; a new link deletes the user's older ones. Limits - 10 / hour per IP,
-        3 / hour per email (hashed key, unknown emails too), and 50 sent reset emails per IST day for the whole app
-        (429 RESET_EMAIL_DAILY_LIMIT). 503 EMAIL_NOT_CONFIGURED while reset by email isn't switched on. Origin check.
+        or suspended accounts get an email; once sent, the user's older links are deleted. Limits - 10 / hour per IP,
+        per email the admin's setting (default 3) in a fixed 24-hour window (hashed key, unknown emails too), and the
+        admin's daily limit of sent reset emails per IST day for the whole app (default 50; 429
+        RESET_EMAIL_DAILY_LIMIT). 503 EMAIL_NOT_CONFIGURED while reset by email isn't switched on (no Resend key),
+        503 EMAIL_RESET_OFF when an admin set the daily limit to 0. Origin check.
       tags: [Auth]
       security: []
       requestBody:
@@ -351,7 +353,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/BetterAuthError'
         '429':
-          description: TOO_MANY_ATTEMPTS (per IP or per email; "Too many reset requests. Please wait an hour and try again.") or RESET_EMAIL_DAILY_LIMIT (the app-wide daily cap, Retry-After to midnight IST).
+          description: TOO_MANY_ATTEMPTS (per IP - "Too many reset requests. Please wait an hour and try again."; per email - "Too many reset requests for this email. Please try again tomorrow.") or RESET_EMAIL_DAILY_LIMIT (the app-wide daily cap, Retry-After to midnight IST).
           headers:
             Retry-After:
               $ref: '#/components/headers/RetryAfter'
@@ -361,7 +363,7 @@ paths:
                 $ref: '#/components/schemas/BetterAuthError'
               example: { code: RESET_EMAIL_DAILY_LIMIT, message: Too many reset emails today. Try again tomorrow or contact us at hello@example.in. }
         '503':
-          description: EMAIL_NOT_CONFIGURED - no RESEND_API_KEY (and no local outbox); nothing is sent.
+          description: EMAIL_NOT_CONFIGURED - no RESEND_API_KEY (and no local outbox); or EMAIL_RESET_OFF - an admin set the daily limit to 0 ("Password reset by email is switched off for now. Contact us at ..."). Nothing is sent.
           content:
             application/json:
               schema:
@@ -2819,7 +2821,10 @@ paths:
     get:
       operationId: adminGetSettings
       summary: Global settings
-      description: I11. Limits, ceilings, models, enabled voices and maintenance mode.
+      description: >-
+        I11. As built in F35 (founder 2026-12-02) - ONLY the emails section (password-reset limits) plus today's
+        count of reset emails; F36 adds maintenance, limits, ceilings, models and voices (SettingsBody, planned).
+        ADMINS ONLY (a manager - 403 admin_only). Never saved - version 0 with the defaults.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2830,9 +2835,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
-              examples:
-                current:
-                  $ref: '#/components/examples/SettingsV3'
+              example: { version: 2, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 }, updatedAt: '2026-12-02T10:00:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -2844,7 +2847,11 @@ paths:
     put:
       operationId: adminUpdateSettings
       summary: Update global settings
-      description: I12. Full replacement with **expectedVersion** (409 STALE_VERSION when another admin saved first). Applies within 60 s (per-instance cache).
+      description: >-
+        I12. As built in F35 - the emails section only, with expectedVersion (409 STALE_VERSION when another admin
+        saved first). ONE transaction with audit settings.updated { from, to } (changed fields, the admin as actor).
+        No cache - A7 reads the document on every request, so a save applies at once. F36 extends the body with its
+        sections. ADMINS ONLY.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2854,23 +2861,15 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateSettingsRequest'
-            example:
-              expectedVersion: 3
-              maintenance: { active: false, message: null }
-              limits: { videosPerUserPerDay: 3, projectsPerUserPerDay: 5, planRequestsPerProject: 20, voiceCharactersPerUserPerMonth: 3000 }
-              ceilings: { elevenLabsCharactersPerMonth: 9000, geminiRequestsPerDay: 400, sandboxRenderMinutesPerDay: 240, spendInrPerDay: 1000 }
-              models: { planner: gemini-3.6-flash, speech: eleven_multilingual_v2 }
-              voices: { enabledPresets: [indian-english-male, indian-english-female, hindi-male, hindi-female, hinglish-male, hinglish-female] }
+            example: { expectedVersion: 2, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 } }
       responses:
         '200':
-          description: Updated settings (version + 1).
+          description: Updated settings (version + 1; unchanged values - the same version, no audit).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
-              examples:
-                updated:
-                  $ref: '#/components/examples/SettingsV3'
+              example: { version: 3, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 }, updatedAt: '2026-12-02T10:05:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
         '400':
           $ref: '#/components/responses/InvalidInput'
         '401':
@@ -4556,19 +4555,48 @@ components:
               uniqueItems: true
               items:
                 $ref: '#/components/schemas/VoicePreset'
+    EmailSettings:
+      type: object
+      additionalProperties: false
+      required: [resetPerAddressPer24h, resetPerDayApp]
+      properties:
+        resetPerAddressPer24h:
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: A7 reset emails per email address (known or not) in a fixed 24-hour window. Default 3.
+        resetPerDayApp:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Reset emails the whole app sends per India day. 0 switches reset by email off (A7 503 EMAIL_RESET_OFF). Default 50; 100 is Resend's free daily limit.
     Settings:
-      allOf:
-        - $ref: '#/components/schemas/SettingsBody'
-        - type: object
-          required: [version, updatedAt, updatedBy]
+      description: As built in F35 - the emails section only. F36 adds the planned SettingsBody sections (maintenance, limits, ceilings, models, voices).
+      type: object
+      required: [version, emails, updatedAt, updatedBy, resetEmailsToday]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          description: 0 = never saved (all defaults).
+        emails:
+          $ref: '#/components/schemas/EmailSettings'
+        updatedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
+        updatedBy:
+          oneOf:
+            - $ref: '#/components/schemas/ObjectId'
+            - type: 'null'
+        resetEmailsToday:
+          type: object
+          required: [sent, resetsAt]
+          description: Read only - reset emails sent this India day and when the day ends.
           properties:
-            version:
+            sent:
               type: integer
-              minimum: 1
-            updatedAt:
+              minimum: 0
+            resetsAt:
               $ref: '#/components/schemas/Timestamp'
-            updatedBy:
-              $ref: '#/components/schemas/ObjectId'
     DeletionStatus:
       type: object
       required: [confirmationCode, status, requestedAt, completedAt]
@@ -5023,14 +5051,16 @@ components:
         role:
           $ref: '#/components/schemas/UserRole'
     UpdateSettingsRequest:
-      allOf:
-        - $ref: '#/components/schemas/SettingsBody'
-        - type: object
-          required: [expectedVersion]
-          properties:
-            expectedVersion:
-              type: integer
-              minimum: 1
+      description: As built in F35 - only `emails` (both fields). F36 adds its sections (SettingsBody, planned).
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, emails]
+      properties:
+        expectedVersion:
+          type: integer
+          minimum: 0
+        emails:
+          $ref: '#/components/schemas/EmailSettings'
     SignedRequestForm:
       type: object
       additionalProperties: false

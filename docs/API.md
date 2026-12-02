@@ -113,12 +113,13 @@
 | `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` | 400 | Password outside 8–128 | "Use 8 to 128 characters." |
 | `INVALID_EMAIL` | 400 | Malformed email | "Enter a valid email address." |
 | `INVALID_EMAIL_OR_PASSWORD` | 401 | Wrong email or password (or unknown email) | **"Email or password is incorrect"** |
-| `TOO_MANY_ATTEMPTS` | 429 | IP/email rate limit hit **or** account locked; `Retry-After` header set | "Too many attempts. Please wait 15 minutes and try again." (A7, F35: "Too many reset requests. Please wait an hour and try again.") |
+| `TOO_MANY_ATTEMPTS` | 429 | IP/email rate limit hit **or** account locked; `Retry-After` header set | "Too many attempts. Please wait 15 minutes and try again." (A7, F35: per IP "Too many reset requests. Please wait an hour and try again."; per email "Too many reset requests for this email. Please try again tomorrow.") |
 | `ACCOUNT_SUSPENDED` | 403 | Correct password but `status` is `suspended` (checked after the password, in Better Auth's `databaseHooks.session.create.before`, so no session is ever created for a non-active user) | F34: "Your account is suspended. Contact us at <contact email>." (`SITE.contactEmail`; the form shows it without an extra Contact us link) |
 | `ACCOUNT_CLOSED` | 403 | F33: correct password but `status` is `deleting` (the account was deleted, B3, and is within its 30 days); same hook, no session | "This account was closed. To restore it within 30 days, contact the ByteReel team." (the form adds a Contact us link) |
 | `INVALID_PASSWORD` | 400 | Change password: current password wrong | "Your current password is incorrect." |
 | `INVALID_TOKEN` | 400 | Reset token unknown, used or expired, or the account can't reset any more (`deleting`) | "This reset link is invalid or has expired." (the page offers "Send a new link") |
 | `EMAIL_NOT_CONFIGURED` | 503 | A7 while password reset by email isn't switched on (no `RESEND_API_KEY`, no local outbox). Doesn't depend on the email typed | "Password reset by email isn't switched on yet. Contact us at <contact email>." |
+| `EMAIL_RESET_OFF` | 503 | A7 when an admin set the daily limit of reset emails to 0 (Admin → Settings). Doesn't depend on the email typed | "Password reset by email is switched off for now. Contact us at <contact email>." |
 | `RESET_EMAIL_DAILY_LIMIT` | 429 | A7 when the app-wide daily limit of reset emails is reached (`Retry-After` = seconds to midnight IST) | "Too many reset emails today. Try again tomorrow or contact us at <contact email>." |
 | `FORBIDDEN_ORIGIN` | 403 | Origin check failed (§3.6) | "Please reload the page and try again." |
 | `INVALID_INPUT` | 400 | Body isn't JSON, or a sign-up body has a field other than `name`, `email`, `password` (e.g. `role`, `status`, `image`, `callbackURL`, `rememberMe`), or the name is empty / over 80 characters, or a sign-in body has a field other than `email`, `password`, `rememberMe` (boolean), or its password is empty / over 128 characters | "Something in the form isn't right. Please check it and try again." |
@@ -282,9 +283,10 @@ Founder decisions 2026-12-02: self-service reset by email through **Resend** (re
 A. By email (self-service)
 1. /login → "Forgot your password?" → /forgot-password → email → "Send reset link"
       → POST /api/auth/request-password-reset { email }                      (A7, anonymous)
-      checks: Origin → JSON → email switched on (else 503 EMAIL_NOT_CONFIGURED) → 10 / h per IP → body { email }
-              → 3 / h per email (known or not, hashed key) → app-wide daily cap (50 sent emails per IST day,
-              else 429 RESET_EMAIL_DAILY_LIMIT)
+      checks: Origin → JSON → email switched on (else 503 EMAIL_NOT_CONFIGURED) → the admin's email settings
+              (Admin → Settings, I11/I12; daily limit 0 → 503 EMAIL_RESET_OFF) → 10 / h per IP → body { email }
+              → per email the setting (default 3) in a fixed 24-hour window (known or not, hashed key)
+              → app-wide daily cap (the setting, default 50 sent emails per IST day, else 429 RESET_EMAIL_DAILY_LIMIT)
       → ALWAYS 200 { status: true }   (the same answer for every email: no account enumeration)
       AFTER the answer (Next after(), so the timing doesn't tell either):
               only an `active` or `suspended` account gets an email (unknown email / `deleting`: nothing)
@@ -354,12 +356,12 @@ C. Setting the password (both)
 | | |
 |---|---|
 | Auth | anonymous · Origin check |
-| Rate limit | 10 / hour per IP (`reset-email-ip`) and 3 / hour per lowercased email (`reset-email-email`, the key is a hash; counted for unknown emails too) · app-wide **50 sent reset emails per IST day** (`PASSWORD_RESET.emailsPerDay`) |
+| Rate limit | 10 / hour per IP (`reset-email-ip`, fixed) and, per lowercased email, the admin's setting `emails.resetPerAddressPer24h` (default **3**, 1–10) in a fixed **24-hour** window (`reset-email-email-24h`, the key is a hash; counted for unknown emails too) · app-wide the setting `emails.resetPerDayApp` (default **50** sent reset emails per IST day, 0–100; **0 = switched off**). Founder 2026-12-02 |
 | Body | `email` string, valid, ≤ 254 (lowercased by the server) (required). Any other field (e.g. Better Auth's `redirectTo`) → `400 INVALID_INPUT` |
 | Success | `200` `{ "status": true }`, **the same for every valid email** (with an account, without one, `deleting`). The lookup and the email happen after the answer (§3.5 A) |
-| Errors | `EMAIL_NOT_CONFIGURED` 503 · `RESET_EMAIL_DAILY_LIMIT` 429 (+ `Retry-After` to midnight IST) · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`) · `INVALID_EMAIL` / `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `FORBIDDEN_ORIGIN` 403 |
-| Order of checks | 404 if not A1–A7 → Origin → JSON → switched on → IP limit → strict body → email limit → today's sent count below the cap → 200 + `after()` |
-| As built (F35) | Our own path under `/api/auth` (not `/api/v1`), answered by our route handler, never by Better Auth (its `request-password-reset` stays disabled): the same lockdown, Origin and JSON checks and the same `{ code, message }` error shape as the other anonymous auth forms. The cap is checked (read only) before the answer and taken atomically (only below 50) before sending; a failed send gives the place back. Not-switched-on and the daily cap may be revealed: they don't depend on the email |
+| Errors | `EMAIL_NOT_CONFIGURED` 503 · `EMAIL_RESET_OFF` 503 (daily limit 0) · `RESET_EMAIL_DAILY_LIMIT` 429 (+ `Retry-After` to midnight IST) · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`) · `INVALID_EMAIL` / `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `FORBIDDEN_ORIGIN` 403 |
+| Order of checks | 404 if not A1–A7 → Origin → JSON → switched on (Resend key) → the settings (read directly, no cache; a read error = the defaults, logged) → daily limit not 0 → IP limit → strict body → per-address limit → today's sent count below the daily limit (a limit lowered below today's count stops today's emails) → 200 + `after()` (which reserves its place under the same limit) |
+| As built (F35) | Our own path under `/api/auth` (not `/api/v1`), answered by our route handler, never by Better Auth (its `request-password-reset` stays disabled): the same lockdown, Origin and JSON checks and the same `{ code, message }` error shape as the other anonymous auth forms. The cap is checked (read only) before the answer and taken atomically (only below the limit) before sending; a failed send gives the place back. Not-switched-on, switched-off and the daily cap may be revealed: they don't depend on the email. Per-address over the limit: "Too many reset requests for this email. Please try again tomorrow." (the same for known and unknown emails) |
 
 ```json
 { "email": "ananya.iyer@example.in" }
@@ -395,8 +397,8 @@ C. Setting the password (both)
 | A5 change password | 5 / 15 min | user | same |
 | A6 reset password | 5 / 15 min | IP | same (F35: `reset-password-ip`) |
 | A7 request a reset email (F35) | 10 / hour | IP | `429 TOO_MANY_ATTEMPTS` "Too many reset requests. Please wait an hour and try again." + `Retry-After` |
-| A7 request a reset email (F35) | 3 / hour | lowercased email (hashed; known or not) | same |
-| A7 daily cap (F35) | **50 sent emails per IST day, app-wide** (`PASSWORD_RESET.emailsPerDay`; Resend's free plan allows 100 a day) | the app (`reset-email-day:app:<YYYY-MM-DD>`) | `429 RESET_EMAIL_DAILY_LIMIT` "Too many reset emails today. Try again tomorrow or contact us at <contact email>." + `Retry-After` to midnight IST. Only emails really sent count |
+| A7 request a reset email (F35) | the setting `emails.resetPerAddressPer24h`, default **3 / 24 hours** (fixed window, founder 2026-12-02) | lowercased email (hashed; known or not; rule `reset-email-email-24h`) | `429 TOO_MANY_ATTEMPTS` "Too many reset requests for this email. Please try again tomorrow." + `Retry-After` |
+| A7 daily cap (F35) | the setting `emails.resetPerDayApp`, default **50 sent emails per IST day, app-wide** (0–100; Resend's free plan allows 100 a day; **0 switches reset by email off**: `503 EMAIL_RESET_OFF`) | the app (`reset-email-day:app:<YYYY-MM-DD>`) | `429 RESET_EMAIL_DAILY_LIMIT` "Too many reset emails today. Try again tomorrow or contact us at <contact email>." + `Retry-After` to midnight IST. Only emails really sent count |
 | A4 get-session | 120 / min | IP | same |
 
 Counters live in the `rateLimits` collection (fixed windows, TTL-expired). `failedLoginCount` / `lockedUntil` live on `user`. **IP** = the address Vercel writes in `X-Forwarded-For`; outside Vercel that header can be faked, so all requests share one counter (DATABASE.md §4.6). F08 enforces the A1 limit, F09 the A2 limits, the lockout and the A4 limit; F33 the A5 limit (`change-password-user`, keyed by the user id); F35 the A6 limit (`reset-password-ip`), the A7 limits (`reset-email-ip`, `reset-email-email`) and the daily cap. Off Vercel, everyone shares one IP counter, so on your computer 5 log-in attempts per 15 minutes is the total for all users.
@@ -951,8 +953,8 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | I8 | GET | `/api/v1/admin/jobs` | Jobs (failed/stuck filters) | admin | 200 | | |
 | I9 | POST | `/api/v1/admin/jobs/{jobId}/retry` | Retry any user's job | admin | 202 | ✓ | |
 | I10 | GET | `/api/v1/admin/usage` | Spend, ceilings, metrics | admin | 200 | | |
-| I11 | GET | `/api/v1/admin/settings` | Global settings | admin | 200 | | |
-| I12 | PUT | `/api/v1/admin/settings` | Update settings | admin | 200 | | (`expectedVersion`) |
+| I11 | GET | `/api/v1/admin/settings` | Global settings (F35: the emails section; F36 the rest) | admin | 200 | | |
+| I12 | PUT | `/api/v1/admin/settings` | Update settings (F35: the emails section; F36 the rest) | admin | 200 | | (`expectedVersion`) |
 | I13 | GET | `/api/v1/admin/costs` | API costs per service (F34) | staff | 200 | | |
 | I14 | GET | `/api/v1/admin/costs/users` | API costs per user (F34) | staff | 200 | | |
 | I15 | GET | `/api/v1/admin/costs/calls` | Call log of one service (F34) | staff | 200 | | |
@@ -984,7 +986,7 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | `/projects/[id]/video` ③ | C3, F2 current render, F3 `kind=video` | F3 `kind=download`, F4 caption fixes, D5 revision (`stage: video`), E2 retry, E3 cancel, F1 previous versions, poll C6. **As built (F23, code review):** after a failure or when the video is ready, **Edit storyboard** opens `/projects/[id]/storyboard`, which opens in every state where `edit_storyboard` is allowed (`storyboard_ready`, `generate_failed`, `video_ready`) and shows **Back to video** for a failed or ready video. **As built (F24):** when ready, the page reads the current render on the server (same function as F3 `current`) and makes its thumbnail and `kind=video` links after the owner check; the player renews an expired link with F3 `kind=video`; the "Video version N ▾" picker calls F1 each time it opens; **Download MP4** asks F3 `kind=download` as JSON and then opens the link (a problem shows as a plain line on the screen, never a raw error page); its `href` is F3 `kind=download&redirect=true` for middle-click. **As built (F25):** the Captions tab (F2, F4). **As built (F26):** next to Captions, the **Ask for changes** tab (D5 `stage: video`, history D6 `stage=video`), offered while `request_revision` is allowed; while the change runs the page polls C6 (2 s, 15 s in a hidden tab), the video still plays and downloads, the Captions tab says fixes wait (F4 → `409 JOB_ALREADY_RUNNING`); a new version opens `/projects/[id]/storyboard`; an unclear or failed request stays here with the reply (Try again = E2). After a change (`storyboard_ready` with `currentRenderId`) this page still shows that video read-only ("Back to video" from the storyboard), with a note to approve the new storyboard there |
 | `/projects/[id]/publish` ④ | C3, F2, F3 (`thumbnail`, `video`), G1, H3 | G2 connect, H1 AI caption, H2 publish now / schedule, H5 cancel, H6 retry, F3 download, poll H4 / C6. **As built (F29):** the page reads the saved caption (`captionDraft`) on the server; the CAPTION box (only while Instagram is connected) calls H1 once by itself when nothing is saved (`onlyIfEmpty: true`), H1 again for ✨ Suggest again (after the creator's own edits it asks "Replace your caption with a new suggestion?" first) and H7 to autosave edits |
 | `/settings` | B1, G1 | B2 defaults, A5 change password, G2 connect, G4 disconnect, B3 delete account |
-| `/admin` | I1, I4, I8, I10, I11 | I2, I3, I5, I6, I7, I9, I12. **As built (F34):** three tabs, the tab in the URL (`?tab=invites` default, `users`, `costs`); the server reads the first page of the tab (I1, I4, or I13 `month`) with the same functions; the rest calls I1/I2/I3, I4/I5/I6, I13/I14/I15, and I16 (the Role control in the user panel, admins only). Staff (managers and admins) open it, the heading is "Admin" for both; a creator or a signed-out visitor gets the normal 404 page |
+| `/admin` | I1, I4, I8, I10, I11 | I2, I3, I5, I6, I7, I9, I12. **As built (F34):** three tabs, the tab in the URL (`?tab=invites` default, `users`, `costs`); the server reads the first page of the tab (I1, I4, or I13 `month`) with the same functions; the rest calls I1/I2/I3, I4/I5/I6, I13/I14/I15, and I16 (the Role control in the user panel, admins only). Staff (managers and admins) open it, the heading is "Admin" for both; a creator or a signed-out visitor gets the normal 404 page. **F35:** a fourth tab `?tab=settings` (I11/I12), **admins only**: hidden for managers, and a manager opening it is redirected to `?tab=invites` |
 | `/data-deletion/[code]` (Meta status page) | J3 | — |
 
 ---
@@ -2183,7 +2185,11 @@ Success `200` → `{ from, to, totals: { estCostInr, calls }, groups: [{ key, ca
 ```
 
 #### I11. `GET /api/v1/admin/settings` — Global settings
-Success `200` → `Settings`:
+**As built (F35, founder 2026-12-02): only the `emails` section** (the password-reset email limits); F36 adds `maintenance`, `limits`, `ceilings`, `models` and `voices` (the planned shape below) to the same document and endpoints. **Admins only** (`access: "admin"`; a manager or a creator → `403 FORBIDDEN` `admin_only`); the shared admin counter. Never saved → `version: 0` with the defaults. Plus a read-only `resetEmailsToday { sent, resetsAt }` (this India day) for the page's "Sent today: N of M".
+```json
+{ "version": 2, "emails": { "resetPerAddressPer24h": 3, "resetPerDayApp": 50 }, "updatedAt": "2026-12-02T10:00:00.000Z", "updatedBy": "67330a009f1e4b2a7c0d0001", "resetEmailsToday": { "sent": 4, "resetsAt": "2026-12-02T18:30:00.000Z" } }
+```
+Planned for F36 (`Settings`, the remaining sections):
 ```json
 {
   "version": 3,
@@ -2197,12 +2203,15 @@ Success `200` → `Settings`:
 }
 ```
 ```json
-{ "error": { "code": "FORBIDDEN", "message": "You don't have access to this page.", "details": { "reason": "admin_only" }, "requestId": "req_01JCXM6N3P4Q" } }
+{ "error": { "code": "FORBIDDEN", "message": "Only an admin can do this.", "details": { "reason": "admin_only" }, "requestId": "req_01JCXM6N3P4Q" } }
 ```
 
 #### I12. `PUT /api/v1/admin/settings` — Update settings
-Body: the full `Settings` object without `version`/`updatedAt`/`updatedBy`, plus `expectedVersion` int ✓. Ranges: `videosPerUserPerDay` 0–50, `projectsPerUserPerDay` 0–100, `planRequestsPerProject` 1–200, `voiceCharactersPerUserPerMonth` 0–1,000,000, ceilings ≥ 0, `models.planner` matches `^gemini-[a-z0-9.-]+$`, `models.speech` matches `^eleven_[a-z0-9_]+$`, `enabledPresets` ⊆ `VoicePreset` and not empty, `maintenance.message` ≤ 300. Cached for 60 s per server instance (ARCHITECTURE §8.16), so changes apply within a minute.
-Success `200` → `Settings` (version + 1). Errors: `400 INVALID_INPUT` · `409 STALE_VERSION` (`details.currentVersion`).
+**As built (F35):** body `{ expectedVersion, emails: { resetPerAddressPer24h, resetPerDayApp } }` (strict; both fields required; whole numbers): `resetPerAddressPer24h` **1–10** (reset emails per email address in a fixed 24-hour window), `resetPerDayApp` **0–100** (reset emails per India day for the whole app; **0 switches reset by email off**; 100 = Resend's free daily limit). The per-IP limit (10 / hour) is fixed. ONE transaction: the conditional write on `version` (expected → +1; the first save inserts version 1) + audit `settings.updated` `{ from: { emails: {…} }, to: { emails: {…} } }` (only the changed fields; the admin as actor). Nothing changed → `200` with the same version, no audit. **No cache:** A7 reads the document on every request (it is rare and rate limited), so a save applies to the next request (ARCHITECTURE §8.16 planned a 60 s cache; F36 may add it for hotter reads). Success `200` → the same shape as I11. Errors: `400 INVALID_INPUT` (the field in `details.issues`, e.g. `emails.resetPerDayApp`) · `403` (`admin_only`, `origin_mismatch`) · `409 STALE_VERSION` "Settings were changed by someone else. Reload and try again." (`details.expectedVersion`, `details.currentVersion`).
+F36 extends the body with its sections: the full planned `Settings` object without `version`/`updatedAt`/`updatedBy`, plus `expectedVersion`. Planned ranges: `videosPerUserPerDay` 0–50, `projectsPerUserPerDay` 0–100, `planRequestsPerProject` 1–200, `voiceCharactersPerUserPerMonth` 0–1,000,000, ceilings ≥ 0, `models.planner` matches `^gemini-[a-z0-9.-]+$`, `models.speech` matches `^eleven_[a-z0-9_]+$`, `enabledPresets` ⊆ `VoicePreset` and not empty, `maintenance.message` ≤ 300.
+```json
+{ "expectedVersion": 2, "emails": { "resetPerAddressPer24h": 5, "resetPerDayApp": 20 } }
+```
 ```json
 { "error": { "code": "STALE_VERSION", "message": "Settings were changed by someone else. Reload and try again.", "details": { "expectedVersion": 3, "currentVersion": 4 }, "requestId": "req_01JCXM6R5S6T" } }
 ```

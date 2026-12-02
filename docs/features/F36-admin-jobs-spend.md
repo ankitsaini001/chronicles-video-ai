@@ -20,6 +20,8 @@ Jobs and Spend tabs in Admin.
 - Spend today and narration this month
 - Spend ceilings pause new generations
 
+- **Already there from F35 (2026-12-02):** the Admin → **Settings** tab (admins only), I11 `GET` / I12 `PUT /api/v1/admin/settings` with `expectedVersion` (409 STALE_VERSION) and audit `settings.updated`, and the `settings` document (`_id: "global"`, `packages/db/src/settings.ts`) with its first section `emails` (password-reset limits). F36 adds `maintenance`, `limits`, `ceilings`, `models` and `voices` to the same document, the same endpoints (body sections) and the same tab, and decides whether to add the 60 s cache (A7 reads directly today).
+
 ## Not in this feature
 - —
 
