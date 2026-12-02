@@ -179,7 +179,8 @@ async function main(): Promise<void> {
   const first = r.json.items[0];
   check(
     "ProjectSummary shape: documented fields + stateVersion + storyboardApproved, no ownerId / idea text",
-    Object.keys(first).sort().join() === "activeJobType,createdAt,currentStep,id,language,latestPost,state,stateVersion,storyboardApproved,thumbnailUrl,title,updatedAt,voiceGender" && !JSON.stringify(r.json).includes(a.id.toHexString()),
+    // F23 added activeJobState and videoFromOlderVersion (API.md C1, additive).
+    Object.keys(first).sort().join() === "activeJobState,activeJobType,createdAt,currentStep,id,language,latestPost,state,stateVersion,storyboardApproved,thumbnailUrl,title,updatedAt,videoFromOlderVersion,voiceGender" &&!JSON.stringify(r.json).includes(a.id.toHexString()),
     Object.keys(first).sort().join(),
   );
   const byId = new Map<string, Json>(r.json.items.map((i: Json) => [i.id, i]));

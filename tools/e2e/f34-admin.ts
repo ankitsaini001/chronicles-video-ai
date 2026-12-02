@@ -36,6 +36,9 @@ import { ObjectId } from "mongodb";
  * Esc closes it and focus goes back; after the change focus is on the result message, review N4) and badges;
  * the manager sees no Role control and "Change their role to Creator first." on an admin; review S1: a slow
  * Gemini call log answer is dropped after switching to ElevenLabs.
+ * Round 2 review (SHOULD 1, NICE 2): the last active admin can't close their account (B3 409 last_admin, also
+ * shown in the Settings dialog, whose focus starts in the password field and goes back to the button on Esc);
+ * the ops `delete-account` dry run warns; with a second active admin the delete is allowed.
  *
  * TEMP FILES: never in /tmp. First, from the repo root: mkdir -p runs/.tmp && export TMPDIR="$PWD/runs/.tmp"
  * SAFETY: only the separate test database `bytereel_test`, ports 3230–3249 and a private Inngest on 8299.
@@ -832,6 +835,53 @@ async function roles({ admin, c }: { admin: Tester; c: Tester }): Promise<void> 
       pressed === true && Array.isArray(models) && models.length > 0 && models.every((x) => x.startsWith("eleven_")),
       JSON.stringify(models),
     );
+    await race.close();
+
+    // ---------- the last admin can't close their account (round 2 review SHOULD 1) ----------
+    const LAST_ADMIN = "You're the only admin. Make someone else an admin first.";
+    const dryDelete = cli(["delete-account", admin.email]);
+    check(
+      "ops delete-account (dry run) on the last admin: prints the warning, changes nothing",
+      dryDelete.code === 0 && dryDelete.out.includes(`Warning: ${admin.email} is the only active admin.`) && dryDelete.out.includes("Nothing changed") && (await userOf(admin))?.status === "active",
+      dryDelete.out.split("\n").find((l) => l.startsWith("Warning")) ?? "",
+    );
+    await clearLimits();
+    const lastAdmin = await send(admin.cookie, "DELETE", "/api/v1/me", { password: admin.password, confirm: "DELETE" }, { "idempotency-key": key() });
+    check(
+      "B3 by the only active admin → 409 INVALID_STATE last_admin with the plain message; still active and logged in",
+      lastAdmin.status === 409 && lastAdmin.json.error?.details?.reason === "last_admin" && lastAdmin.json.error?.message === LAST_ADMIN && (await userOf(admin))?.status === "active" && (await me(admin.cookie)) === 200,
+      `${lastAdmin.status} ${lastAdmin.json.error?.details?.reason}`,
+    );
+
+    await as(admin);
+    await page.goto({ url: `${base}/settings`, timeout: 30_000 });
+    const dialogOpen = `document.querySelector('[data-testid="delete-dialog"]')?.open === true`;
+    await until(page, `(() => { document.querySelector('[data-testid="delete-open"]')?.click(); return ${dialogOpen}; })()`);
+    const pwFocus = await until(page, `${dialogOpen} && document.activeElement?.id === "delete-password"`);
+    await press("Escape");
+    const deleteBack = await until(page, `!(${dialogOpen}) && ${testid} === "delete-open"`);
+    check("UI Settings → Delete account (review NICE 2): focus starts in the password field; Esc closes and focus goes back to the button", pwFocus === true && deleteBack === true);
+    await js(page, `(() => { document.querySelector('[data-testid="delete-open"]').click(); return true; })()`);
+    await until(page, `${dialogOpen} && document.activeElement?.id === "delete-password"`);
+    await cdp.send("Input.insertText", { text: admin.password });
+    await js(page, `(() => { document.getElementById("delete-confirm").focus(); return true; })()`);
+    await cdp.send("Input.insertText", { text: "DELETE" });
+    await clearLimits();
+    await until(page, `document.querySelector('[data-testid="delete-confirm-button"]')?.disabled === false`);
+    await js(page, `(() => { document.querySelector('[data-testid="delete-confirm-button"]').click(); return true; })()`);
+    const shown = await until(page, `document.querySelector('[data-testid="delete-problem"]')?.textContent`);
+    check("UI: the Delete account dialog shows 'You're the only admin. Make someone else an admin first.'; still active", shown === LAST_ADMIN && (await userOf(admin))?.status === "active", String(shown));
+
+    await clearLimits();
+    const secondAdmin = await putRole(admin.cookie, idOf(m2), "admin");
+    const allowed = await send(admin.cookie, "DELETE", "/api/v1/me", { password: admin.password, confirm: "DELETE" }, { "idempotency-key": key() });
+    check(
+      "with a second active admin (m2 made an admin) the first admin's delete is allowed → 202 deleting",
+      secondAdmin.status === 200 && secondAdmin.json.role === "admin" && allowed.status === 202 && (await userOf(admin))?.status === "deleting",
+      `${secondAdmin.status} ${allowed.status}`,
+    );
+    const nowLast = await send(m2.cookie, "DELETE", "/api/v1/me", { password: m2.password, confirm: "DELETE" }, { "idempotency-key": key() });
+    check("…and now m2 is the only active admin (the first one is deleting) → 409 last_admin", nowLast.status === 409 && nowLast.json.error?.details?.reason === "last_admin" && (await userOf(m2))?.status === "active");
   } finally {
     await browser.close({ silent: true });
   }
