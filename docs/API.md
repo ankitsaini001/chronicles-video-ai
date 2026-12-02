@@ -82,7 +82,7 @@
 | Session cookie | `better-auth.session_token` (in production served over HTTPS as `__Secure-better-auth.session_token`); **httpOnly, Secure, SameSite=Lax, Path=/** |
 | Session lifetime | **30 days**, rolling: when a request arrives and the session is older than **1 day** since its last refresh (`updateAge`), `expiresAt` is pushed to now + 30 days |
 | Session check cache | Better Auth cookie cache **off** in V1 (every request reads the `session` collection), so revocation (password change, suspension, account deletion) is immediate |
-| Roles | `creator` (default) and `admin` (`user.role`). Admin endpoints check `role = admin` server side |
+| Roles | `creator` (default), `manager` and `admin` (`user.role`; F34, founder 2026-12-02). Admin endpoints check the role server side: **staff** (manager or admin) for I1–I6 and I13–I15, **admin** only for I16 (change a role); later admin features (F35, F36) are admin-only unless the founder decides otherwise per feature |
 | Status | `active`, `suspended`, `deleting`. Only `active` users get a session; suspension and deletion revoke all sessions. **Every server-side session read also requires `status = active`** (F09: `apps/web/lib/auth/session.ts` treats any other status as signed out), so a session left over from before a status change is never honoured. The `/api/v1` pipeline does the same (F11: `apps/web/lib/api/v1.ts` + `server.ts` read the session through the same `toSessionUser`, so a non-active user gets `401 UNAUTHENTICATED`) |
 | Password rules | **8–128 characters**, any characters (Unicode allowed; no composition rules), hashed with **scrypt** by Better Auth, never logged or returned. "Confirm password" is checked by the form only (the API receives one `password`) |
 | Brute-force | Rate limits per IP and per email (§3.7); **10 consecutive failed logins → account locked for 15 minutes** |
@@ -388,7 +388,7 @@ Codes marked **§12.4** came from the error list that used to be ARCHITECTURE §
 | Code | HTTP | Meaning | Typical endpoints |
 |---|---|---|---|
 | `UNAUTHENTICATED` **§12.4** | 401 | No valid session | all creator/admin endpoints |
-| `FORBIDDEN` | 403 | Not allowed: not an admin, or Origin check failed (`details.reason`: `admin_only`, `origin_mismatch`) | admin, all mutations |
+| `FORBIDDEN` | 403 | Not allowed: not staff (or not an admin on an admin-only endpoint), or Origin check failed (`details.reason`: `admin_only`, `origin_mismatch`) | admin, all mutations |
 | `NOT_FOUND` **§12.4** | 404 | Doesn't exist **or belongs to another user** | any `{id}` path |
 | `INVALID_INPUT` **§12.4** | 400 | Validation failed (body, query, headers, missing `Idempotency-Key`, wrong content type) | all |
 | `PAYLOAD_TOO_LARGE` | 413 | Body > 64 KB | all bodies |
@@ -697,7 +697,7 @@ Global ElevenLabs characters/month (90% of the plan), Gemini requests/day, Sandb
 | G3 callback | 20 / hour (its own counter; counted only after a valid state, before any call to Instagram; over it → `302` back with `?instagram_error=RATE_LIMITED`; F28 review) |
 | G4 disconnect | 30 / hour (its own counter; F28) |
 | H7 caption draft (autosave) | 60 / min (its own counter `caption-draft`; F29) |
-| Admin endpoints | 120 / min per admin (as built F34: one shared counter `admin` for every `/api/v1/admin/*` call; counted after the admin check) |
+| Admin endpoints | 120 / min per staff member (as built F34: one shared counter `admin` for every `/api/v1/admin/*` call, managers and admins alike; counted after the access check) |
 | J1–J3 Meta callbacks | 60 / min per IP |
 
 Over the limit: `429 RATE_LIMITED`, header `Retry-After: <seconds>`.
@@ -828,7 +828,7 @@ Job = see §8.2
 
 ## 12. Endpoint Index
 
-Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · **creator** = signed-in `active` user (admins are creators too) · **admin** = `role = admin` · **Meta** = Meta `signed_request` HMAC. **Idem** = `Idempotency-Key` required. **Ver** = `expectedStateVersion`/`If-Match` required.
+Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · **creator** = signed-in `active` user (admins are creators too) · **staff** = `role = manager` or `admin` (F34) · **admin** = `role = admin` · **Meta** = Meta `signed_request` HMAC. **Idem** = `Idempotency-Key` required. **Ver** = `expectedStateVersion`/`If-Match` required.
 
 | # | Method | Path | Purpose | Auth | Success | Idem | Ver |
 |---|---|---|---|---|---|---|---|
@@ -877,27 +877,28 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | H4 | GET | `/api/v1/posts/{postId}` | Post status (polling) | creator | 200 | | |
 | H5 | POST | `/api/v1/posts/{postId}/cancel` | Cancel a scheduled post | creator | 200 | | |
 | H6 | POST | `/api/v1/posts/{postId}/retry` | Retry a failed publish | creator | 202 | ✓ | |
-| I1 | GET | `/api/v1/admin/allowlist` | List allow-list | admin | 200 | | |
-| I2 | POST | `/api/v1/admin/allowlist` | Add email | admin | 201 | | |
-| I3 | DELETE | `/api/v1/admin/allowlist/{entryId}` | Remove email | admin | 200 | | |
-| I4 | GET | `/api/v1/admin/users` | List users | admin | 200 | | |
-| I5 | GET | `/api/v1/admin/users/{userId}` | User detail + usage | admin | 200 | | |
-| I6 | PATCH | `/api/v1/admin/users/{userId}` | Suspend / reactivate | admin | 200 | | |
+| I1 | GET | `/api/v1/admin/allowlist` | List allow-list | staff | 200 | | |
+| I2 | POST | `/api/v1/admin/allowlist` | Add email | staff | 201 | | |
+| I3 | DELETE | `/api/v1/admin/allowlist/{entryId}` | Remove email | staff | 200 | | |
+| I4 | GET | `/api/v1/admin/users` | List users | staff | 200 | | |
+| I5 | GET | `/api/v1/admin/users/{userId}` | User detail + usage | staff | 200 | | |
+| I6 | PATCH | `/api/v1/admin/users/{userId}` | Suspend / reactivate / restore (creator accounts only) | staff | 200 | | |
 | I7 | POST | `/api/v1/admin/users/{userId}/password-reset-links` | One-time reset link | admin | 201 | | |
 | I8 | GET | `/api/v1/admin/jobs` | Jobs (failed/stuck filters) | admin | 200 | | |
 | I9 | POST | `/api/v1/admin/jobs/{jobId}/retry` | Retry any user's job | admin | 202 | ✓ | |
 | I10 | GET | `/api/v1/admin/usage` | Spend, ceilings, metrics | admin | 200 | | |
 | I11 | GET | `/api/v1/admin/settings` | Global settings | admin | 200 | | |
 | I12 | PUT | `/api/v1/admin/settings` | Update settings | admin | 200 | | (`expectedVersion`) |
-| I13 | GET | `/api/v1/admin/costs` | API costs per service (F34) | admin | 200 | | |
-| I14 | GET | `/api/v1/admin/costs/users` | API costs per user (F34) | admin | 200 | | |
-| I15 | GET | `/api/v1/admin/costs/calls` | Call log of one service (F34) | admin | 200 | | |
+| I13 | GET | `/api/v1/admin/costs` | API costs per service (F34) | staff | 200 | | |
+| I14 | GET | `/api/v1/admin/costs/users` | API costs per user (F34) | staff | 200 | | |
+| I15 | GET | `/api/v1/admin/costs/calls` | Call log of one service (F34) | staff | 200 | | |
+| I16 | PUT | `/api/v1/admin/users/{userId}/role` | Change a user's role (F34) | admin | 200 | | |
 | J1 | POST | `/api/v1/meta/deauthorize` | Meta deauthorize callback | Meta | 200 | | |
 | J2 | POST | `/api/v1/meta/data-deletion` | Meta data-deletion callback | Meta | 200 | | |
 | J3 | GET | `/api/v1/meta/data-deletion/{confirmationCode}` | Deletion status (public) | anon | 200 | | |
 | — | GET/POST/PUT | `/api/inngest` | Inngest functions (internal, §15) | Inngest signature | — | | |
 
-**Total: 62 public operations** (6 Better Auth + 56 under `/api/v1`; I13–I15 added in F34) + 1 internal endpoint (+ 1 conditional media proxy, §15).
+**Total: 63 public operations** (6 Better Auth + 57 under `/api/v1`; I13–I16 added in F34) + 1 internal endpoint (+ 1 conditional media proxy, §15).
 
 ---
 
@@ -918,7 +919,7 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | `/projects/[id]/video` ③ | C3, F2 current render, F3 `kind=video` | F3 `kind=download`, F4 caption fixes, D5 revision (`stage: video`), E2 retry, E3 cancel, F1 previous versions, poll C6. **As built (F23, code review):** after a failure or when the video is ready, **Edit storyboard** opens `/projects/[id]/storyboard`, which opens in every state where `edit_storyboard` is allowed (`storyboard_ready`, `generate_failed`, `video_ready`) and shows **Back to video** for a failed or ready video. **As built (F24):** when ready, the page reads the current render on the server (same function as F3 `current`) and makes its thumbnail and `kind=video` links after the owner check; the player renews an expired link with F3 `kind=video`; the "Video version N ▾" picker calls F1 each time it opens; **Download MP4** asks F3 `kind=download` as JSON and then opens the link (a problem shows as a plain line on the screen, never a raw error page); its `href` is F3 `kind=download&redirect=true` for middle-click. **As built (F25):** the Captions tab (F2, F4). **As built (F26):** next to Captions, the **Ask for changes** tab (D5 `stage: video`, history D6 `stage=video`), offered while `request_revision` is allowed; while the change runs the page polls C6 (2 s, 15 s in a hidden tab), the video still plays and downloads, the Captions tab says fixes wait (F4 → `409 JOB_ALREADY_RUNNING`); a new version opens `/projects/[id]/storyboard`; an unclear or failed request stays here with the reply (Try again = E2). After a change (`storyboard_ready` with `currentRenderId`) this page still shows that video read-only ("Back to video" from the storyboard), with a note to approve the new storyboard there |
 | `/projects/[id]/publish` ④ | C3, F2, F3 (`thumbnail`, `video`), G1, H3 | G2 connect, H1 AI caption, H2 publish now / schedule, H5 cancel, H6 retry, F3 download, poll H4 / C6. **As built (F29):** the page reads the saved caption (`captionDraft`) on the server; the CAPTION box (only while Instagram is connected) calls H1 once by itself when nothing is saved (`onlyIfEmpty: true`), H1 again for ✨ Suggest again (after the creator's own edits it asks "Replace your caption with a new suggestion?" first) and H7 to autosave edits |
 | `/settings` | B1, G1 | B2 defaults, A5 change password, G2 connect, G4 disconnect, B3 delete account |
-| `/admin` | I1, I4, I8, I10, I11 | I2, I3, I5, I6, I7, I9, I12. **As built (F34):** three tabs, the tab in the URL (`?tab=invites` default, `users`, `costs`); the server reads the first page of the tab (I1, I4, or I13 `month`) with the same functions; the rest calls I1/I2/I3, I4/I5/I6, I13/I14/I15. A non-admin or a signed-out visitor gets the normal 404 page |
+| `/admin` | I1, I4, I8, I10, I11 | I2, I3, I5, I6, I7, I9, I12. **As built (F34):** three tabs, the tab in the URL (`?tab=invites` default, `users`, `costs`); the server reads the first page of the tab (I1, I4, or I13 `month`) with the same functions; the rest calls I1/I2/I3, I4/I5/I6, I13/I14/I15, and I16 (the Role control in the user panel, admins only). Staff (managers and admins) open it, the heading is "Admin" for both; a creator or a signed-out visitor gets the normal 404 page |
 | `/data-deletion/[code]` (Meta status page) | J3 | — |
 
 ---
@@ -1982,20 +1983,21 @@ Success `202` → `{ post: Post, job: Job }`. Errors: `400 INVALID_INPUT` (missi
 - **C1 `ProjectSummary.latestPost`** (additive): the newest post of a `scheduled` project (`PostSummary`: `id`, `state`, `mode`, `scheduledAt`, `permalink`); null for other states. The card shows "Posts Sat 28 Nov, 7:00 PM IST" (or "Needs approval" / "Was due …" after a change).
 - **Times are shown in India time everywhere** ("Sat 28 Nov, 7:00 PM IST"), whatever the creator's timezone (founder decision 2).
 
-### 14.9 Admin (`role = admin`; every change audit-logged)
+### 14.9 Admin (`role = manager | admin`; every change audit-logged)
 
-All admin endpoints: auth **admin** (`403 FORBIDDEN`, `details.reason: "admin_only"` for creators), rate 120/min, lists use `limit` 1–100 (50) + `cursor`. Admins see **metadata only** (no plan text, captions, videos or tokens) except what a list explicitly shows.
+All admin endpoints: auth **staff** (manager or admin; I16 **admin** only; `403 FORBIDDEN`, `details.reason: "admin_only"` for anyone else), rate 120/min, lists use `limit` 1–100 (50) + `cursor`. Staff see **metadata only** (no plan text, captions, videos or tokens) except what a list explicitly shows.
 
 **As built (F34, 2026-12-02)** (`apps/web/app/api/v1/admin/**`, `apps/web/lib/admin/api.ts`; `packages/db/src/admin.ts`, `admin-costs.ts`, `price-list.ts`):
-- **Pipeline:** Origin (writes) → session (`active`) → **admin check** (`role === "admin"`, else `403 FORBIDDEN` "You don't have access to this page." `admin_only`, before the rate limit counts) → rate limit `admin` (120 / min per admin, one counter for every admin endpoint) → strict body. The page `/admin` gives everyone else (signed out too) the normal 404 page, without an "Admin" title (founder decision 2).
-- **Audit (founder decision 3: changes, not page views):** `allowlist.added`, `allowlist.removed` (the entry id only, **never the email**: an audit entry outlives the invite and the account erase only anonymizes entries that point to the user), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"`, `actorId` = the admin), `user.made_admin` (`via: ops_cli`). Each in the same transaction as its change.
+- **Roles (F34, founder decisions 2026-12-02):** `creator` | `manager` | `admin`, one fixed set (no per-person permissions). **Manager** = the normal app + `/admin`: the invite list (I1–I3), users (I4, I5), suspend / reactivate / restore **creator** accounts (I6) and the API costs (I13–I15). **Admin** = all of that + change roles (I16). The first admin comes from `npm run db -- make-admin` (unchanged, also the emergency way back). Later admin features (F35, F36) are admin-only unless the founder decides otherwise per feature. The role is read from the database on every request (Better Auth's cookie cache is off), so a change counts from the user's **next request**, without a logout.
+- **Pipeline:** Origin (writes) → session (`active`) → **access check** (the route's `access`: `staff` = manager or admin for I1–I6 and I13–I15, `admin` for I16; else `403 FORBIDDEN` `admin_only`, "You don't have access to this page." for a creator, "Only an admin can do this." for a manager on an admin-only endpoint; before the rate limit counts) → rate limit `admin` (120 / min per person, one counter for every admin endpoint) → strict body. Every route file under `app/api/v1/admin` sets its `access` (a unit test reads the files, so a new route can't forget it). The page `/admin` gives everyone but staff (signed out too) the normal 404 page, without an "Admin" title (founder decision 2).
+- **Audit (founder decision 3: changes, not page views):** `allowlist.added`, `allowlist.removed` (the entry id only, **never the email**: an audit entry outlives the invite and the account erase only anonymizes entries that point to the user), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"`, `actorId` = the admin or manager), `user.role_changed` (`data: { from, to }`, `actorId` = the admin, no email), `user.made_admin` (`via: ops_cli`). Each in the same transaction as its change; `actorId` is whoever made the change (a manager too).
 - **Lists:** each query parameter at most once; the `cursor` is opaque and made for that list and search (used with another search or list → `400 INVALID_INPUT`).
 - **I1** `q` = email prefix (emails are lowercase). **I2** strict body `{ email (≤ 254), note? (≤ 200, trimmed; `null` allowed) }`, `invitedBy` = the admin, one transaction with the audit; the same email → `409 ALREADY_EXISTS` **"This email is already on the invite list."** (also when two adds race: the unique index). **I3** `404 NOT_FOUND` "This invite was not found. Reload the list." for a missing entry or a bad id; an existing account is untouched.
 - **I4** `q` = email prefix **or** name prefix (case-insensitive); additive `AdminUser.costThisMonth: { paidNowInr, onPaidPlansInr, unpricedCalls }` for the IST calendar month (`estCostInrThisMonth` = `paidNowInr`); `videosThisMonth` = renders that became ready this IST month; `projectCount` = all projects (archived too); `instagramUsername` of a connection that isn't `revoked`; `lockedUntil` only while it is still in the future.
 - **I5** `usage` in the user's own day/month (like B1); `recentJobs` are the last 10 jobs as **metadata only** `{ id, projectId, projectTitle, type, state, attempt, errorCode, createdAt, finishedAt }` (no job messages, no plan text) instead of `AdminJob`; additive `deletion: { requestedAt, eraseAfter, daysLeft, canRestore } | null` (the page's "N days left to restore") and `suspension: { reason, at } | null` (the latest `user.suspended` entry).
-- **I6** strict body `{ status: "active" | "suspended", reason? (≤ 200; required and not blank when suspending) }`. Your own account → `409 INVALID_STATE` `self` ("You can't suspend your own account." / "You can't change your own account here.").
+- **I6** strict body `{ status: "active" | "suspended", reason? (≤ 200; required and not blank when suspending) }`. Your own account → `409 INVALID_STATE` `self` ("You can't suspend your own account." / "You can't change your own account here."). **Only creator accounts** (founder 2026-12-02): an admin or manager account → `409 INVALID_STATE` `staff` "This is an admin or manager account. Change their role to Creator first." for **every** I6 change (suspend, reactivate, restore), whoever asks; the suspend transaction checks the role again (a promotion at the same moment writes the same user, so one of the two retries and the suspend is refused). A staff account can only be `suspended` or `deleting` if it got there outside I6 (the database by hand, or its own B3 delete): an admin then makes it a creator first (I16 allows that in any status), restores or reactivates it, and promotes it again.
   - `suspended` on an `active` user → **ONE transaction** (DATABASE.md §7.2 row 16): refused `409 INVALID_STATE` `post_publishing` with B3's message "A post is being published to Instagram right now. Please try again in a few minutes." while one of their posts is `publishing` / `outcome_unknown` (`hasPostInFlight`); user `suspended` (a conditional write on the user, so it conflicts with H2's write of `lastPostApprovedAt`: an approval at the same moment either commits first and is then invalidated here, or is refused `not_active`); every session deleted; `scheduled` / `publish_failed` posts → `approval_invalidated` (`invalidatedReason: "account_suspended"`, the usual notification; the project keeps its state, as after G4) with their waiting publish jobs → `cancelled`; `queued` / `running` jobs → `cancelRequestedAt`; audit. After the commit `job.cancelled` for each cancelled waiting job. Already `suspended` → `200`, unchanged. A `deleting` user → `409 INVALID_STATE` `deleting`.
-  - `active` on a `suspended` user → `active`, `lockedUntil: null`, `failedLoginCount: 0`, audit `user.reactivated` (one transaction). On a `deleting` user before its request's `eraseAfter` → the F33 restore transaction (`restoreAccount`, `via: admin`): request `cancelled`, user `active`, cancelled posts stay cancelled, Instagram must be connected again. At or after `eraseAfter` → `409 INVALID_STATE` `erase_due` "The 30 days are over: this account is being erased and can't be restored." On an `active` user → `200`, unchanged.
+  - `active` on a `suspended` user → `active`, `lockedUntil: null`, `failedLoginCount: 0`, audit `user.reactivated` (one transaction). On a `deleting` user before its request's `eraseAfter` → the F33 restore transaction (`restoreAccount`, `via: admin`): request `cancelled`, user `active` **with the login lock cleared** (`lockedUntil: null`, `failedLoginCount: 0`, like a reactivate; F34 review), cancelled posts stay cancelled, Instagram must be connected again. At or after `eraseAfter` → `409 INVALID_STATE` `erase_due` "The 30 days are over: this account is being erased and can't be restored." The request or the user changed meanwhile → `409 INVALID_STATE` `changed` "This account changed meanwhile. Reload and try again." (never a 500). On an `active` user → `200`, unchanged.
   - Answer `200` → `AdminUser`.
 - **Suspended users at log in:** `403 ACCOUNT_SUSPENDED` "Your account is suspended. Contact us at <contact email>." (§3.2).
 - **First admin:** `npm run db -- make-admin <email> [--apply]` (dry run by default; only an existing `active` account; one transaction: `role: admin` + audit `user.made_admin` `via: ops_cli`). The founder runs it once on the real database.
@@ -2050,8 +2052,8 @@ Success `200` → `AdminUser & { usage: { videosToday, projectsToday, voiceChara
 ```
 
 #### I6. `PATCH /api/v1/admin/users/{userId}` — Suspend / reactivate
-Body: `status` `active` \| `suspended` ✓ · `reason` string ≤ 200 (required when suspending). Admins can't change their own status. A `deleting` user can only be **restored** (`status: active`) before the request's `eraseAfter` (30-day grace period; the `deletionRequests` record becomes `cancelled`, posts stay cancelled, Instagram must be connected again); after that → `409 INVALID_STATE`. Suspending (transaction): `status = suspended`, all sessions deleted, active jobs `cancelRequestedAt`, `scheduled` and `publish_failed` posts → `approval_invalidated`. Reactivating also clears `lockedUntil`/`failedLoginCount`.
-Success `200` → `AdminUser`. Errors: `400 INVALID_INPUT` · `404` · `409 INVALID_STATE` (self / deleting).
+Body: `status` `active` \| `suspended` ✓ · `reason` string ≤ 200 (required when suspending). Nobody can change their own status, and only **creator** accounts can be changed (`409 INVALID_STATE` `staff` for an admin or manager: "Change their role to Creator first."). A `deleting` user can only be **restored** (`status: active`) before the request's `eraseAfter` (30-day grace period; the `deletionRequests` record becomes `cancelled`, posts stay cancelled, Instagram must be connected again); after that → `409 INVALID_STATE`. Suspending (transaction): `status = suspended`, all sessions deleted, active jobs `cancelRequestedAt`, `scheduled` and `publish_failed` posts → `approval_invalidated`. Reactivating also clears `lockedUntil`/`failedLoginCount`.
+Success `200` → `AdminUser`. Errors: `400 INVALID_INPUT` · `404` · `409 INVALID_STATE` (`self` / `staff` / `deleting` / `post_publishing` / `erase_due` / `changed`).
 ```json
 { "status": "suspended", "reason": "Repeated attempts to generate unsafe content" }
 ```
@@ -2140,7 +2142,7 @@ Success `200` → `Settings` (version + 1). Errors: `400 INVALID_INPUT` · `409 
 #### I13. `GET /api/v1/admin/costs` — API costs per service (F34)
 Read only. Query: `period` = `today` (since midnight IST) · `month` (default: this IST calendar month) · `30d` (the last 30 days) · `YYYY-MM` (an IST calendar month from `2026-01` to this month); anything else → `400 INVALID_INPUT`. From `providerUsage` (DATABASE.md §4.15; rows of erased accounts included) and, for "videos made", the `renders` that became ready in the period.
 Every amount comes twice: **`paidNowInr`** = the stored `estCostInr` (what we actually pay; ₹0 on free plans) and **`onPaidPlansInr`** = the stored units priced **when read** with the price list `packages/db/src/price-list.ts` (Gemini paid prices per 1M input/output tokens by model and day; ElevenLabs Starter per character; a fixed ₹ per US$; Meta and rendering ₹0). Calls whose model is not in the price list are counted in **`unpricedCalls`** ("price unknown"), never as ₹0. A call with no units costs ₹0 whatever its model. Rounded to the paisa.
-Success `200` → `{ period: { key, label, from, to }, priceList: { checkedOn, usdToInr, elevenLabsPlan }, providers: [{ provider, calls, failedCalls, units, paidNowInr, onPaidPlansInr, unpricedCalls, byOperation: [{ operation, … same fields }] }] (always gemini, elevenlabs, meta, vercel-sandbox = video rendering), totals: { calls, failedCalls, paidNowInr, onPaidPlansInr, unpricedCalls, videos, perVideo: { paidNowInr, onPaidPlansInr } | null } }`. Gemini's `byOperation` = `plan` (storyboard), `revise` (changes), `brainstorm`, `caption`.
+Success `200` → `{ period: { key, label, from, to }, priceList: { checkedOn, usdToInr, elevenLabsPlan }, providers: [{ provider, calls, failedCalls, units, paidNowInr, onPaidPlansInr, unpricedCalls, byOperation: [{ operation, … same fields }] }] (always gemini, elevenlabs, meta, vercel-sandbox = video rendering), totals: { calls, failedCalls, paidNowInr, onPaidPlansInr, unpricedCalls, videos, perVideo: { paidNowInr, onPaidPlansInr, unpricedCalls } | null } }`. `perVideo.unpricedCalls` (F34 review) = the total's calls with no price, so the page shows "+ N calls: price unknown" next to the per-video cost too (its "on paid plans" leaves them out). Gemini's `byOperation` = `plan` (storyboard), `revise` (changes), `brainstorm`, `caption`.
 ```json
 { "period": { "key": "2026-11", "label": "Nov 2026", "from": "2026-10-31T18:30:00.000Z", "to": "2026-11-30T18:30:00.000Z" },
   "priceList": { "checkedOn": "2026-12-02", "usdToInr": 92.05, "elevenLabsPlan": "Starter" },
@@ -2149,19 +2151,20 @@ Success `200` → `{ period: { key, label, from, to }, priceList: { checkedOn, u
     { "provider": "elevenlabs", "calls": 118, "failedCalls": 0, "units": { "promptTokens": 0, "outputTokens": 0, "characters": 19650, "renderSeconds": 0 }, "paidNowInr": 0, "onPaidPlansInr": 361.76, "unpricedCalls": 0, "byOperation": [] },
     { "provider": "meta", "calls": 0, "failedCalls": 0, "units": { "promptTokens": 0, "outputTokens": 0, "characters": 0, "renderSeconds": 0 }, "paidNowInr": 0, "onPaidPlansInr": 0, "unpricedCalls": 0, "byOperation": [] },
     { "provider": "vercel-sandbox", "calls": 0, "failedCalls": 0, "units": { "promptTokens": 0, "outputTokens": 0, "characters": 0, "renderSeconds": 0 }, "paidNowInr": 0, "onPaidPlansInr": 0, "unpricedCalls": 0, "byOperation": [] } ],
-  "totals": { "calls": 179, "failedCalls": 2, "paidNowInr": 0, "onPaidPlansInr": 448.2, "unpricedCalls": 0, "videos": 21, "perVideo": { "paidNowInr": 0, "onPaidPlansInr": 21.34 } } }
+  "totals": { "calls": 179, "failedCalls": 2, "paidNowInr": 0, "onPaidPlansInr": 448.2, "unpricedCalls": 0, "videos": 21, "perVideo": { "paidNowInr": 0, "onPaidPlansInr": 21.34, "unpricedCalls": 0 } } }
 ```
 ```json
 { "error": { "code": "INVALID_INPUT", "message": "Please check the highlighted fields.", "details": { "issues": [ { "path": "period", "message": "must be today, month, 30d or a month from 2026-01 to 2026-12 (YYYY-MM)" } ] }, "requestId": "req_01JCXM6V7W8X" } }
 ```
 
 #### I14. `GET /api/v1/admin/costs/users` — API costs per user (F34)
-Read only. Query: `period` (as I13). Success `200` → `{ period, items: [{ userId | null, name | null, email | null, deleted, videos, gemini, voice, total, perVideo | null }] }`, where `gemini` / `voice` / `total` are `{ paidNowInr, onPaidPlansInr, unpricedCalls }`; every user with usage or a video in the period; sorted by `total.onPaidPlansInr`, then `total.paidNowInr` (biggest first); at most 200 rows. The usage of erased accounts is **one row** with `userId: null`, `deleted: true` ("Deleted user"; their videos are gone, so `perVideo` is null).
+Read only. Query: `period` (as I13). Success `200` → `{ period, items: [{ userId | null, name | null, email | null, deleted, videos, gemini, voice, total, perVideo | null }], truncated }`, where `gemini` / `voice` / `total` / `perVideo` are `{ paidNowInr, onPaidPlansInr, unpricedCalls }`; every user with usage or a video in the period; sorted by `total.onPaidPlansInr`, then `total.paidNowInr` (biggest first); at most 200 rows, `truncated: true` when more users had usage (the page then says "Top 200 users"). The usage of erased accounts is **one row** with `userId: null`, `deleted: true` ("Deleted user"; their videos are gone, so `perVideo` is null).
 ```json
 { "period": { "key": "month", "label": "This month (Dec 2026)", "from": "2026-11-30T18:30:00.000Z", "to": "2026-12-31T18:30:00.000Z" },
   "items": [
-    { "userId": "67330c1a9f1e4b2a7c0d1e01", "name": "Ananya Iyer", "email": "ananya.iyer@example.in", "deleted": false, "videos": 2, "gemini": { "paidNowInr": 0, "onPaidPlansInr": 8.1, "unpricedCalls": 0 }, "voice": { "paidNowInr": 0, "onPaidPlansInr": 36.82, "unpricedCalls": 0 }, "total": { "paidNowInr": 0, "onPaidPlansInr": 44.92, "unpricedCalls": 0 }, "perVideo": { "paidNowInr": 0, "onPaidPlansInr": 22.46 } },
-    { "userId": null, "name": null, "email": null, "deleted": true, "videos": 0, "gemini": { "paidNowInr": 0, "onPaidPlansInr": 4.83, "unpricedCalls": 0 }, "voice": { "paidNowInr": 0, "onPaidPlansInr": 0, "unpricedCalls": 0 }, "total": { "paidNowInr": 0, "onPaidPlansInr": 4.83, "unpricedCalls": 0 }, "perVideo": null } ] }
+    { "userId": "67330c1a9f1e4b2a7c0d1e01", "name": "Ananya Iyer", "email": "ananya.iyer@example.in", "deleted": false, "videos": 2, "gemini": { "paidNowInr": 0, "onPaidPlansInr": 8.1, "unpricedCalls": 0 }, "voice": { "paidNowInr": 0, "onPaidPlansInr": 36.82, "unpricedCalls": 0 }, "total": { "paidNowInr": 0, "onPaidPlansInr": 44.92, "unpricedCalls": 0 }, "perVideo": { "paidNowInr": 0, "onPaidPlansInr": 22.46, "unpricedCalls": 0 } },
+    { "userId": null, "name": null, "email": null, "deleted": true, "videos": 0, "gemini": { "paidNowInr": 0, "onPaidPlansInr": 4.83, "unpricedCalls": 0 }, "voice": { "paidNowInr": 0, "onPaidPlansInr": 0, "unpricedCalls": 0 }, "total": { "paidNowInr": 0, "onPaidPlansInr": 4.83, "unpricedCalls": 0 }, "perVideo": null } ],
+  "truncated": false }
 ```
 
 #### I15. `GET /api/v1/admin/costs/calls` — Call log of one service (F34)
@@ -2173,6 +2176,25 @@ Read only. Query: `provider` ✓ (`gemini` | `elevenlabs` | `meta` | `vercel-san
 ```
 ```json
 { "error": { "code": "INVALID_INPUT", "message": "Please check the highlighted fields.", "details": { "issues": [ { "path": "provider", "message": "must be one of gemini, elevenlabs, meta, vercel-sandbox" } ] }, "requestId": "req_01JCXM6Y9Z0A" } }
+```
+
+#### I16. `PUT /api/v1/admin/users/{userId}/role` — Change a user's role (F34)
+**Admins only** (`access: "admin"`): a manager → `403 FORBIDDEN` `admin_only` "Only an admin can do this."; a creator → `403` `admin_only` "You don't have access to this page." Rate: the shared `admin` counter (120/min). No Idempotency-Key (setting a role is idempotent).
+Body (strict): `role` `creator` \| `manager` \| `admin` ✓. Rules (founder 2026-12-02):
+- **Never your own role** → `409 INVALID_STATE` `self` "You can't change your own role." (so there is always at least one admin: the one making changes).
+- **Promoting** (to `manager` or `admin`) needs an **`active`** account → else `409 INVALID_STATE` `not_active` "Only an active account can be made a manager or admin." Making someone a **creator** works in any status (the way to unlock I6 on a suspended or deleting staff account).
+- **ONE transaction:** a conditional write on the user (the role exactly as read, plus `status: "active"` when promoting) and the audit entry `user.role_changed` `{ from, to }` (`actorId` = the admin, `subject: { type: "user", id }`, no email). Changed meanwhile → `409 INVALID_STATE` `changed` "This account changed meanwhile. Reload and try again."
+- **The same role** → `200`, unchanged, no audit entry.
+- Takes effect on the user's **next request** (roles are read fresh; no logout, sessions stay): a demoted manager gets the 404 page on `/admin` and `403 admin_only` from the API on their next click.
+Success `200` → `AdminUser` (with the new `role`). Errors: `400 INVALID_INPUT` · `403 FORBIDDEN` · `404 NOT_FOUND` "User not found." · `409 INVALID_STATE` (`self` / `not_active` / `changed`).
+```json
+{ "role": "manager" }
+```
+```json
+{ "error": { "code": "INVALID_STATE", "message": "Only an active account can be made a manager or admin.", "details": { "reason": "not_active" }, "requestId": "req_01JCXM7B1C2D" } }
+```
+```json
+{ "error": { "code": "FORBIDDEN", "message": "Only an admin can do this.", "details": { "reason": "admin_only" }, "requestId": "req_01JCXM7E3F4G" } }
 ```
 
 ### 14.10 Meta callbacks (ARCHITECTURE §21.3, §22)

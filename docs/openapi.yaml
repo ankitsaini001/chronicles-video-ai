@@ -2403,8 +2403,8 @@ paths:
           $ref: '#/components/responses/Internal'
     patch:
       operationId: adminUpdateUserStatus
-      summary: Suspend or reactivate a user
-      description: I6 (as built F34). suspended (reason 1–200 required) on an active user, ONE transaction - every session deleted, queued/running jobs asked to stop, scheduled and publish_failed posts approval_invalidated (account_suspended) with their waiting publish jobs cancelled, audit user.suspended; refused 409 post_publishing while a post is publishing. active on a suspended user reactivates (login lock cleared, audit user.reactivated); on a deleting user before eraseAfter restores it (the F33 restore, audit account.restored via admin), after it 409 erase_due. Same status again - 200 unchanged. Never yourself (409 self); suspending a deleting user 409 deleting.
+      summary: Suspend, reactivate or restore a creator account
+      description: I6 (as built F34; staff = managers and admins). Only CREATOR accounts - an admin or manager account 409 staff "This is an admin or manager account. Change their role to Creator first." for every change. suspended (reason 1–200 required) on an active user, ONE transaction - every session deleted, queued/running jobs asked to stop, scheduled and publish_failed posts approval_invalidated (account_suspended) with their waiting publish jobs cancelled, audit user.suspended; refused 409 post_publishing while a post is publishing. active on a suspended user reactivates (login lock cleared, audit user.reactivated); on a deleting user before eraseAfter restores it (the F33 restore with the login lock cleared, audit account.restored via admin), after it 409 erase_due; changed meanwhile 409 changed. Same status again - 200 unchanged. Never yourself (409 self); suspending a deleting user 409 deleting.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2434,13 +2434,74 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: INVALID_STATE (details.reason self, deleting, post_publishing, erase_due, changed).
+          description: INVALID_STATE (details.reason self, staff, deleting, post_publishing, erase_due, changed).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
                 error: { code: INVALID_STATE, message: "You can't suspend your own account.", details: { reason: self }, requestId: req_01JCXM5Z3A4B }
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/admin/users/{userId}/role:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    put:
+      operationId: adminSetUserRole
+      summary: Change a user's role (admins only)
+      description: >-
+        I16 (F34, founder 2026-12-02). ADMINS ONLY - a manager gets 403 FORBIDDEN admin_only "Only an admin can do this.".
+        Never your own role (409 self). Promoting (manager, admin) needs an active account (409 not_active); making
+        someone a creator works in any status. ONE transaction - a conditional write on the user (the role as read,
+        plus status active when promoting) and the audit entry user.role_changed { from, to } (actor = the admin, no
+        email); changed meanwhile 409 changed. The same role - 200 unchanged, no audit entry. Takes effect on the
+        user's next request (roles are read fresh); no logout.
+      tags: [Admin]
+      security:
+        - adminSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRoleRequest'
+            example: { role: manager }
+      responses:
+        '200':
+          description: The user with the new role.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+              examples:
+                user:
+                  $ref: '#/components/examples/AdminUserAnanya'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Not an admin (a manager or a creator), or Origin check failed (FORBIDDEN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: FORBIDDEN, message: "Only an admin can do this.", details: { reason: admin_only }, requestId: req_01JCXM7E3F4G }
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: INVALID_STATE (details.reason self, not_active, changed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: { code: INVALID_STATE, message: "Only an active account can be made a manager or admin.", details: { reason: not_active }, requestId: req_01JCXM7B1C2D }
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -2774,7 +2835,7 @@ paths:
                   - { provider: elevenlabs, calls: 118, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 19650, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 361.76, unpricedCalls: 0, byOperation: [] }
                   - { provider: meta, calls: 0, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0, byOperation: [] }
                   - { provider: vercel-sandbox, calls: 0, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0, byOperation: [] }
-                totals: { calls: 179, failedCalls: 2, paidNowInr: 0, onPaidPlansInr: 448.2, unpricedCalls: 0, videos: 21, perVideo: { paidNowInr: 0, onPaidPlansInr: 21.34 } }
+                totals: { calls: 179, failedCalls: 2, paidNowInr: 0, onPaidPlansInr: 448.2, unpricedCalls: 0, videos: 21, perVideo: { paidNowInr: 0, onPaidPlansInr: 21.34, unpricedCalls: 0 } }
         '400':
           $ref: '#/components/responses/InvalidInput'
         '401':
@@ -2805,8 +2866,9 @@ paths:
               example:
                 period: { key: month, label: This month (Dec 2026), from: '2026-11-30T18:30:00.000Z', to: '2026-12-31T18:30:00.000Z' }
                 items:
-                  - { userId: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, deleted: false, videos: 2, gemini: { paidNowInr: 0, onPaidPlansInr: 8.1, unpricedCalls: 0 }, voice: { paidNowInr: 0, onPaidPlansInr: 36.82, unpricedCalls: 0 }, total: { paidNowInr: 0, onPaidPlansInr: 44.92, unpricedCalls: 0 }, perVideo: { paidNowInr: 0, onPaidPlansInr: 22.46 } }
+                  - { userId: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, deleted: false, videos: 2, gemini: { paidNowInr: 0, onPaidPlansInr: 8.1, unpricedCalls: 0 }, voice: { paidNowInr: 0, onPaidPlansInr: 36.82, unpricedCalls: 0 }, total: { paidNowInr: 0, onPaidPlansInr: 44.92, unpricedCalls: 0 }, perVideo: { paidNowInr: 0, onPaidPlansInr: 22.46, unpricedCalls: 0 } }
                   - { userId: null, name: null, email: null, deleted: true, videos: 0, gemini: { paidNowInr: 0, onPaidPlansInr: 4.83, unpricedCalls: 0 }, voice: { paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0 }, total: { paidNowInr: 0, onPaidPlansInr: 4.83, unpricedCalls: 0 }, perVideo: null }
+                truncated: false
         '400':
           $ref: '#/components/responses/InvalidInput'
         '401':
@@ -2981,14 +3043,15 @@ components:
       name: __Secure-better-auth.session_token
       description: >-
         Better Auth session cookie (httpOnly, Secure, SameSite=Lax, 30-day rolling session). In local
-        development (HTTP) the cookie is named `better-auth.session_token`. Any `active` user (creator or admin).
+        development (HTTP) the cookie is named `better-auth.session_token`. Any `active` user (creator, manager or admin).
     adminSession:
       type: apiKey
       in: cookie
       name: __Secure-better-auth.session_token
       description: >-
-        The same session cookie, belonging to a user with `role = admin`. The role is enforced server side;
-        creators get `403 FORBIDDEN` (`details.reason = admin_only`).
+        The same session cookie, belonging to a STAFF user (`role = manager` or `admin`; F34). The role is
+        enforced server side; creators get `403 FORBIDDEN` (`details.reason = admin_only`). Operations marked
+        "admins only" (I16 adminSetUserRole) also refuse managers with `403 admin_only` "Only an admin can do this.".
 
   schemas:
     # ---------- primitives ----------
@@ -3091,7 +3154,8 @@ components:
       enum: [storyboard_ready, storyboard_failed, video_ready, video_failed, post_published, post_failed, approval_invalidated, instagram_reconnect]
     UserRole:
       type: string
-      enum: [creator, admin]
+      enum: [creator, manager, admin]
+      description: F34 (founder 2026-12-02). manager = /admin (invite list, users, suspend/restore creators, API costs); admin = the same + change roles (I16).
     UserStatus:
       type: string
       enum: [active, suspended, deleting]
@@ -4845,6 +4909,14 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+    UpdateUserRoleRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      description: I16 (F34). The new role.
+      properties:
+        role:
+          $ref: '#/components/schemas/UserRole'
     UpdateSettingsRequest:
       allOf:
         - $ref: '#/components/schemas/SettingsBody'
@@ -5074,18 +5146,19 @@ components:
                   type: integer
                   description: Renders that became ready in the period.
                 perVideo:
-                  type: ['object', 'null']
-                  properties:
-                    paidNowInr:
-                      type: number
-                    onPaidPlansInr:
-                      type: number
+                  description: The totals divided by the videos; unpricedCalls = the total's calls with no price (shown as "+ N calls - price unknown"). Null with no video.
+                  oneOf:
+                    - $ref: '#/components/schemas/CostAmounts'
+                    - type: 'null'
     CostPerUser:
       type: object
-      required: [period, items]
+      required: [period, items, truncated]
       properties:
         period:
           $ref: '#/components/schemas/CostPeriodInfo'
+        truncated:
+          type: boolean
+          description: True when more than 200 users had usage in the period (the page says "Top 200 users").
         items:
           type: array
           maxItems: 200
@@ -5110,12 +5183,9 @@ components:
               total:
                 $ref: '#/components/schemas/CostAmounts'
               perVideo:
-                type: ['object', 'null']
-                properties:
-                  paidNowInr:
-                    type: number
-                  onPaidPlansInr:
-                    type: number
+                oneOf:
+                  - $ref: '#/components/schemas/CostAmounts'
+                  - type: 'null'
     CallLogPage:
       type: object
       required: [period, items, nextCursor]
@@ -5424,7 +5494,7 @@ components:
           example:
             error: { code: FORBIDDEN, message: Please reload the page and try again., details: { reason: origin_mismatch }, requestId: req_01JCXK6S8Q2V }
     AdminOnly:
-      description: Caller is not an admin, or Origin check failed (FORBIDDEN).
+      description: Caller is not staff (manager or admin), or Origin check failed (FORBIDDEN).
       content:
         application/json:
           schema:
