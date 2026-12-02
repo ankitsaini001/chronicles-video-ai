@@ -26,8 +26,9 @@ import { RATE_LIMITS_COLLECTION, type RateLimitDocument } from "./rate-limit";
 // - A6 `resetPasswordWithToken`: ONE transaction. The row is deleted first (one-time; an expired row is
 //   deleted too), then the guarded user write (lock cleared), the password hash, EVERY session of the user
 //   deleted, the user's other reset rows deleted, audit `user.password_reset { via }`.
-// - The reset email has an app-wide daily cap (`PASSWORD_RESET.emailsPerDay`, counted per India day, only
-//   for emails really sent): a counter in `rateLimits` (`reset-email-day:app:<YYYY-MM-DD>`).
+// - The reset email has an app-wide daily cap (the admin's setting `settings.emails.resetPerDayApp`, default
+//   `PASSWORD_RESET.emailsPerDay`; counted per India day, only for emails really sent): a counter in
+//   `rateLimits` (`reset-email-day:app:<YYYY-MM-DD>`).
 
 export const VERIFICATION_COLLECTION = "verification";
 export const RESET_IDENTIFIER_PREFIX = "reset-password:";
@@ -35,7 +36,7 @@ export const RESET_IDENTIFIER_PREFIX = "reset-password:";
 export const PASSWORD_RESET = {
   /** How long a link works. */
   linkSeconds: 60 * 60,
-  /** App-wide reset emails per India (IST) day; stays well inside Resend's free plan (100 a day). */
+  /** The DEFAULT app-wide reset emails per India (IST) day (Admin → Settings changes it, 0–100; Resend's free plan: 100 a day). */
   emailsPerDay: 50,
 } as const;
 

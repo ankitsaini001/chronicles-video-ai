@@ -6,8 +6,8 @@ import {
   getDb,
   getLoginLock,
   hitRateLimit,
-  PASSWORD_RESET,
   readDbConfig,
+  readSettingsOrDefaults,
   recordFailedLogin,
   recordResetEmailSent,
   recordSuccessfulLogin,
@@ -51,15 +51,16 @@ async function handle(request: Request): Promise<Response> {
     passwordReset: {
       emailConfigured: () => readEmailConfig(process.env).config.mode !== "off",
       hitEmailIpLimit: (ip) => hitRateLimit(database, AUTH_RATE_LIMITS.resetEmailPerIp, ip),
-      hitEmailLimit: (email) => hitRateLimit(database, AUTH_RATE_LIMITS.resetEmailPerEmail, email),
+      // Read directly on every A7 request (no cache: A7 is rare), so a saved change applies at once.
+      emailSettings: async () => (await readSettingsOrDefaults(database)).emails,
+      hitEmailLimit: (email, limit) => hitRateLimit(database, { ...AUTH_RATE_LIMITS.resetEmailPerEmail, limit }, email),
       sentToday: async () => ({ sent: await resetEmailsSentToday(database), endsAt: resetEmailDay(new Date()).endsAt }),
-      dailyLimit: PASSWORD_RESET.emailsPerDay,
-      sendResetEmailLater: (email) =>
+      sendResetEmailLater: (email, dailyLimit) =>
         after(async () => {
           const { config } = readEmailConfig(process.env);
           await sendPasswordResetEmail(email, {
             findRecipient: (e) => findResetEmailRecipient(database, e),
-            reserve: () => reserveResetEmail(database),
+            reserve: () => reserveResetEmail(database, new Date(), dailyLimit),
             release: (key) => releaseResetEmail(database, key),
             createLink: (userId) => createEmailResetLink(database, { userId }),
             cancelLink: (rowId) => cancelResetLink(database, rowId),

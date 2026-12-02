@@ -18,8 +18,12 @@ export const AUTH_MESSAGES = {
   /** F33 A5: the current password is wrong. */
   INVALID_PASSWORD: "Your current password is incorrect.",
   TOO_MANY_ATTEMPTS: "Too many attempts. Please wait 15 minutes and try again.",
-  /** F35 A7: over 3 per email or 10 per IP in an hour. */
+  /** F35 A7: over 10 per IP in an hour. */
   TOO_MANY_RESET_REQUESTS: "Too many reset requests. Please wait an hour and try again.",
+  /** F35 A7: over the per-address limit (Admin → Settings, default 3 in 24 hours); the same for known and unknown emails. */
+  TOO_MANY_RESET_REQUESTS_EMAIL: "Too many reset requests for this email. Please try again tomorrow.",
+  /** F35 A7: an admin set the daily limit of reset emails to 0 (Admin → Settings). Doesn't depend on the email typed. */
+  EMAIL_RESET_OFF: `Password reset by email is switched off for now. Contact us at ${SITE.contactEmail}.`,
   /** F35 A7: no RESEND_API_KEY (and no outbox): nothing is sent. Doesn't depend on the email typed. */
   EMAIL_NOT_CONFIGURED: `Password reset by email isn't switched on yet. Contact us at ${SITE.contactEmail}.`,
   /** F35 A7: the app-wide daily limit of reset emails is reached. */

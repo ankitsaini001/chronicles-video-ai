@@ -17,8 +17,10 @@ import { AUTH_MESSAGES, SIGN_IN_LIMITS, SIGN_UP_LIMITS } from "./messages";
 //      newPassword 8–128, optional revokeOtherSessions which is FORCED to true: every other session
 //      is logged out), Better Auth's wrong-password answer gets our plain words
 //   7. request-password-reset (A7, F35, answered HERE, never by Better Auth): email switched on (else 503
-//      EMAIL_NOT_CONFIGURED), 10 per hour per IP, strict body { email }, 3 per hour per email (known or not),
-//      the app-wide daily limit (429 RESET_EMAIL_DAILY_LIMIT), then ALWAYS the same 200 { status: true }.
+//      EMAIL_NOT_CONFIGURED), the admin's email settings read (Admin → Settings; a daily limit of 0 = switched
+//      off: 503 EMAIL_RESET_OFF), 10 per hour per IP, strict body { email }, the per-address limit in a fixed
+//      24-hour window (setting, default 3; known or not), the app-wide daily limit (setting, default 50;
+//      429 RESET_EMAIL_DAILY_LIMIT), then ALWAYS the same 200 { status: true }.
 //      Looking the email up and sending happen after the answer (`sendResetEmailLater`, Next's after()), so
 //      neither the answer nor its timing tells whether the email has an account.
 //   8. reset-password (A6, F35, answered HERE): 5 per 15 minutes per IP, strict body { token, newPassword
@@ -48,14 +50,14 @@ export interface AuthHandlerDeps {
     /** Is sending switched on (RESEND_API_KEY, or the local outbox)? */
     emailConfigured: () => boolean;
     hitEmailIpLimit: (ip: string) => Promise<RateLimitResult>;
-    /** Per (lowercased) email, known or not; the counter stores only its hash. */
-    hitEmailLimit: (email: string) => Promise<RateLimitResult>;
+    /** The admin's email limits (Admin → Settings; defaults when unset or unreadable). Read on every A7 request. */
+    emailSettings: () => Promise<{ resetPerAddressPer24h: number; resetPerDayApp: number }>;
+    /** Per (lowercased) email, known or not, in a fixed 24-hour window, with this limit; the counter stores only its hash. */
+    hitEmailLimit: (email: string, limit: number) => Promise<RateLimitResult>;
     /** Reset emails sent today (India day) and when that day ends. */
     sentToday: () => Promise<{ sent: number; endsAt: Date }>;
-    /** The app-wide daily limit. */
-    dailyLimit: number;
-    /** Look the email up and send AFTER the answer (Next's after()). Never awaited here. */
-    sendResetEmailLater: (email: string) => void;
+    /** Look the email up and send AFTER the answer (Next's after()), under this daily limit. Never awaited here. */
+    sendResetEmailLater: (email: string, dailyLimit: number) => void;
     hitResetIpLimit: (ip: string) => Promise<RateLimitResult>;
     /** The A6 transaction. False: unknown, used or expired link, or an account that can't reset. */
     resetPassword: (token: string, newPassword: string) => Promise<boolean>;
@@ -170,6 +172,8 @@ async function changePassword(request: Request, deps: AuthHandlerDeps): Promise<
 async function requestPasswordReset(request: Request, deps: AuthHandlerDeps): Promise<Response> {
   const reset = deps.passwordReset;
   if (!reset.emailConfigured()) return authError(503, "EMAIL_NOT_CONFIGURED", AUTH_MESSAGES.EMAIL_NOT_CONFIGURED);
+  const limits = await reset.emailSettings();
+  if (limits.resetPerDayApp <= 0) return authError(503, "EMAIL_RESET_OFF", AUTH_MESSAGES.EMAIL_RESET_OFF);
   const ipLimit = await reset.hitEmailIpLimit(clientIp(request.headers, deps.trustForwardedFor));
   if (!ipLimit.allowed) return tooManyResetRequests(ipLimit.retryAfterSeconds);
 
@@ -179,14 +183,15 @@ async function requestPasswordReset(request: Request, deps: AuthHandlerDeps): Pr
   if (!checked.ok) return authError(checked.status, checked.code, checked.message);
   const { email } = checked.value;
 
-  const emailLimit = await reset.hitEmailLimit(email);
-  if (!emailLimit.allowed) return tooManyResetRequests(emailLimit.retryAfterSeconds);
+  const emailLimit = await reset.hitEmailLimit(email, limits.resetPerAddressPer24h);
+  if (!emailLimit.allowed) return authError(429, "TOO_MANY_ATTEMPTS", AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS_EMAIL, { "Retry-After": String(emailLimit.retryAfterSeconds) });
   const today = await reset.sentToday();
-  if (today.sent >= reset.dailyLimit) {
+  // A limit lowered below today's count stops the emails for the rest of the day.
+  if (today.sent >= limits.resetPerDayApp) {
     const retryAfter = Math.max(1, Math.ceil((today.endsAt.getTime() - Date.now()) / 1000));
     return authError(429, "RESET_EMAIL_DAILY_LIMIT", AUTH_MESSAGES.RESET_EMAIL_DAILY_LIMIT, { "Retry-After": String(retryAfter) });
   }
-  reset.sendResetEmailLater(email);
+  reset.sendResetEmailLater(email, limits.resetPerDayApp);
   return Response.json({ status: true }, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 

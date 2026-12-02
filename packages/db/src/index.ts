@@ -704,3 +704,19 @@ export {
   type ResetPasswordOutcome,
   type ResetVia,
 } from "./password-reset";
+export {
+  EMAIL_SETTINGS_DEFAULTS,
+  EMAIL_SETTINGS_RANGES,
+  readSettings,
+  readSettingsOrDefaults,
+  SETTINGS_COLLECTION,
+  SETTINGS_ID,
+  SETTINGS_MESSAGES,
+  SettingsStaleError,
+  toAppSettings,
+  updateEmailSettings,
+  type AppSettings,
+  type EmailSettings,
+  type SettingsDocument,
+  type UpdateEmailSettingsResult,
+} from "./settings";

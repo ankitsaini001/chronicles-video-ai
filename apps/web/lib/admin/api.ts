@@ -1,8 +1,8 @@
-import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, InvalidAdminCursorError, isCostProvider, SUSPEND_REASON_MAX, USER_ROLES, type UsageProvider } from "@bytereel/db";
+import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, EMAIL_SETTINGS_RANGES, InvalidAdminCursorError, isCostProvider, SUSPEND_REASON_MAX, USER_ROLES, type UsageProvider } from "@bytereel/db";
 import { z } from "zod";
 import { API_MESSAGES, ApiProblem, type ApiErrorCode } from "../api/v1";
 
-// F34 admin request checks (API.md §14.9 I1–I6, I13–I15, I16; F35 I7). No database here, so the tests run them
+// F34 admin request checks (API.md §14.9 I1–I6, I13–I15, I16; F35 I7, I11/I12 emails). No database here, so the tests run them
 // directly. Every admin route sets `access` (`staff` = manager or admin; `admin` = admins only, I16; 403
 // `admin_only` for anyone else) and uses the shared `admin` rate limit (120 per minute per person).
 
@@ -78,6 +78,28 @@ export type SetStatusBody = z.infer<typeof SetStatusBodySchema>;
 export const SetRoleBodySchema = z.strictObject({
   role: z.enum(USER_ROLES, { error: `must be one of ${USER_ROLES.join(", ")}` }),
 });
+
+/**
+ * I12 body (F35: only the `emails` section; F36 adds maintenance, limits, ceilings, models and voices as more
+ * sections). `expectedVersion` = the version the page read. Whole numbers in range, nothing else.
+ */
+export const UpdateSettingsBodySchema = z.strictObject({
+  expectedVersion: z.number({ error: "must be a number" }).int({ error: "must be a whole number" }).min(0, { error: "must be 0 or more" }),
+  emails: z.strictObject({
+    resetPerAddressPer24h: z
+      .number({ error: "must be a number" })
+      .int({ error: "must be a whole number" })
+      .min(EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max}` })
+      .max(EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max}` }),
+    resetPerDayApp: z
+      .number({ error: "must be a number" })
+      .int({ error: "must be a whole number" })
+      .min(EMAIL_SETTINGS_RANGES.resetPerDayApp.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerDayApp.min} to ${EMAIL_SETTINGS_RANGES.resetPerDayApp.max}` })
+      .max(EMAIL_SETTINGS_RANGES.resetPerDayApp.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerDayApp.min} to ${EMAIL_SETTINGS_RANGES.resetPerDayApp.max}` }),
+  }),
+});
+
+export type UpdateSettingsBody = z.infer<typeof UpdateSettingsBodySchema>;
 
 /** I7 body (F35): nothing (`{}`); any field is refused. */
 export const CreateResetLinkBodySchema = z.strictObject({});

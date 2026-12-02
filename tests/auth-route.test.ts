@@ -54,9 +54,9 @@ function deps(options: { allowed?: boolean; limits?: Limits; answer?: Response; 
     passwordReset: {
       emailConfigured: () => true,
       hitEmailIpLimit: async () => limitResult(true),
+      emailSettings: async () => ({ resetPerAddressPer24h: 3, resetPerDayApp: 50 }),
       hitEmailLimit: async () => limitResult(true),
       sentToday: async () => ({ sent: 0, endsAt: new Date(Date.now() + 3_600_000) }),
-      dailyLimit: 50,
       sendResetEmailLater: () => undefined,
       hitResetIpLimit: async () => limitResult(true),
       resetPassword: async () => false,

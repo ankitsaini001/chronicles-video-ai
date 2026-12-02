@@ -36,8 +36,13 @@ export const AUTH_RATE_LIMITS = {
   resetPasswordPerIp: { name: "reset-password-ip", limit: 5, windowSeconds: 15 * 60 },
   /** A7 ask for a reset email: 10 per hour per IP address (F35). */
   resetEmailPerIp: { name: "reset-email-ip", limit: 10, windowSeconds: 60 * 60 },
-  /** A7 ask for a reset email: 3 per hour per (lowercased) email, known or not (F35). Stored hashed, like every counter. */
-  resetEmailPerEmail: { name: "reset-email-email", limit: 3, windowSeconds: 60 * 60 },
+  /**
+   * A7 ask for a reset email: per (lowercased) email, known or not, in a fixed 24-hour window (F35, founder
+   * 2026-12-02). `limit` here is only the default: the route uses the admin's setting
+   * (settings.emails.resetPerAddressPer24h, 1–10). Stored hashed, like every counter. A new name, so a counter
+   * of the old 1-hour rule can never share an id with a 24-hour window.
+   */
+  resetEmailPerEmail: { name: "reset-email-email-24h", limit: 3, windowSeconds: 24 * 60 * 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** The /api/v1 limits from API.md §10.3, per signed-in user. More arrive with each endpoint. */

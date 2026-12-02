@@ -375,8 +375,8 @@ describe("who gets an email; the app-wide daily cap", () => {
     expect(await createEmailResetLink(db, { userId: new ObjectId(USER_ID) })).toBeNull();
   });
 
-  it("the limits: 3 per email per hour, 10 per IP per hour, A6 5 per 15 minutes per IP, 50 emails per India day", () => {
-    expect(AUTH_RATE_LIMITS.resetEmailPerEmail).toEqual({ name: "reset-email-email", limit: 3, windowSeconds: 3600 });
+  it("the limits: 3 per email per 24 hours (default, a new counter name), 10 per IP per hour, A6 5 per 15 minutes per IP, 50 emails per India day", () => {
+    expect(AUTH_RATE_LIMITS.resetEmailPerEmail).toEqual({ name: "reset-email-email-24h", limit: 3, windowSeconds: 86_400 });
     expect(AUTH_RATE_LIMITS.resetEmailPerIp).toEqual({ name: "reset-email-ip", limit: 10, windowSeconds: 3600 });
     expect(AUTH_RATE_LIMITS.resetPasswordPerIp).toEqual({ name: "reset-password-ip", limit: 5, windowSeconds: 900 });
     expect(PASSWORD_RESET.emailsPerDay).toBe(50);
@@ -407,8 +407,9 @@ function limit(allowed: boolean, retryAfterSeconds = 77): RateLimitResult {
   return { allowed, count: allowed ? 1 : 99, limit: 3, resetsAt: new Date(), retryAfterSeconds };
 }
 
-function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: boolean; sent?: number; resetOk?: boolean; resetIp?: boolean } = {}) {
+function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: boolean; sent?: number; resetOk?: boolean; resetIp?: boolean; perAddress?: number; perDay?: number } = {}) {
   const later: string[] = [];
+  const laterLimits: number[] = [];
   const hits: string[] = [];
   const resets: { token: string; newPassword: string }[] = [];
   const forwarded: Request[] = [];
@@ -433,13 +434,16 @@ function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: bool
         hits.push(`ip:${ip}`);
         return limit(options.ip ?? true, 1800);
       },
-      hitEmailLimit: async (email) => {
-        hits.push(`email:${email}`);
+      emailSettings: async () => ({ resetPerAddressPer24h: options.perAddress ?? 3, resetPerDayApp: options.perDay ?? 50 }),
+      hitEmailLimit: async (email, max) => {
+        hits.push(`email:${email}:${max}`);
         return limit(options.email ?? true, 900);
       },
       sentToday: async () => ({ sent: options.sent ?? 0, endsAt: new Date(Date.now() + 5 * 3_600_000) }),
-      dailyLimit: 50,
-      sendResetEmailLater: (email) => void later.push(email),
+      sendResetEmailLater: (email, dailyLimit) => {
+        later.push(email);
+        laterLimits.push(dailyLimit);
+      },
       hitResetIpLimit: async (ip) => {
         hits.push(`reset-ip:${ip}`);
         return limit(options.resetIp ?? true, 600);
@@ -450,7 +454,7 @@ function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: bool
       },
     },
   };
-  return { d, later, hits, resets, forwarded };
+  return { d, later, laterLimits, hits, resets, forwarded };
 }
 
 const post = (pathname: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -470,7 +474,7 @@ describe("A7 request a reset email (handler)", () => {
     expect(known.later).toEqual(["riya@example.com"]);
     expect(unknown.later).toEqual(["nobody@example.com"]);
     expect(known.forwarded).toHaveLength(0);
-    expect(known.hits).toEqual(["ip:untrusted-network", "email:riya@example.com"]);
+    expect(known.hits).toEqual(["ip:untrusted-network", "email:riya@example.com:3"]);
   });
 
   it("not switched on → 503 EMAIL_NOT_CONFIGURED with the contact address, before anything is counted or sent", async () => {
@@ -482,13 +486,42 @@ describe("A7 request a reset email (handler)", () => {
     expect(later).toEqual([]);
   });
 
-  it("over the IP limit (10 / h) or the email limit (3 / h) → 429 TOO_MANY_ATTEMPTS + Retry-After, nothing sent", async () => {
-    for (const [opts, retry] of [[{ ip: false }, "1800"], [{ email: false }, "900"]] as const) {
+  it("over the IP limit (10 / h) or the per-address limit (24 h) → 429 TOO_MANY_ATTEMPTS + Retry-After, nothing sent", async () => {
+    for (const [opts, retry, message] of [
+      [{ ip: false }, "1800", AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS],
+      [{ email: false }, "900", "Too many reset requests for this email. Please try again tomorrow."],
+    ] as const) {
       const { d, later } = handlerDeps(opts);
       const res = await handleAuthRequest(post("/api/auth/request-password-reset", { email: "riya@example.com" }), d);
       expect(res.status).toBe(429);
       expect(res.headers.get("retry-after")).toBe(retry);
-      expect(await res.json()).toEqual({ code: "TOO_MANY_ATTEMPTS", message: AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS });
+      expect(await res.json()).toEqual({ code: "TOO_MANY_ATTEMPTS", message });
+      expect(later).toEqual([]);
+    }
+  });
+
+  it("the admin's settings: the per-address limit and the daily cap come from them (and the after-task gets the cap)", async () => {
+    const { d, hits, laterLimits } = handlerDeps({ perAddress: 7, perDay: 20 });
+    expect((await handleAuthRequest(post("/api/auth/request-password-reset", { email: "riya@example.com" }), d)).status).toBe(200);
+    expect(hits).toContain("email:riya@example.com:7");
+    expect(laterLimits).toEqual([20]);
+    const capped = handlerDeps({ perDay: 20, sent: 20 });
+    expect((await handleAuthRequest(post("/api/auth/request-password-reset", { email: "riya@example.com" }), capped.d)).status).toBe(429);
+    // A limit lowered below today's count: no more emails today.
+    const lowered = handlerDeps({ perDay: 5, sent: 12 });
+    const res = await handleAuthRequest(post("/api/auth/request-password-reset", { email: "x@example.com" }), lowered.d);
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as { code: string }).code).toBe("RESET_EMAIL_DAILY_LIMIT");
+    expect(lowered.later).toEqual([]);
+  });
+
+  it("a daily limit of 0 = switched off: 503 EMAIL_RESET_OFF with the contact address, for every email, nothing counted or sent", async () => {
+    for (const email of ["riya@example.com", "nobody@example.com"]) {
+      const { d, later, hits } = handlerDeps({ perDay: 0 });
+      const res = await handleAuthRequest(post("/api/auth/request-password-reset", { email }), d);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ code: "EMAIL_RESET_OFF", message: `Password reset by email is switched off for now. Contact us at ${SITE.contactEmail}.` });
+      expect(hits).toEqual([]);
       expect(later).toEqual([]);
     }
   });
