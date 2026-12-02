@@ -633,9 +633,11 @@ export {
   listAllowlist,
   makeAdmin,
   removeAllowlistEntry,
+  setUserRole,
   setUserStatus,
   SUSPEND_REASON_MAX,
   toAllowlistEntryResource,
+  type SetUserRoleResult,
   type AdminJobSummary,
   type AdminUserDetail,
   type AdminUserResource,
@@ -644,6 +646,7 @@ export {
   type MonthCost,
   type SetUserStatusResult,
 } from "./admin";
+export { isStaffRole, isUserRole, STAFF_ROLES, toUserRole, USER_ROLES, type UserRole } from "./roles";
 export {
   COST_PROVIDERS,
   costCallLog,

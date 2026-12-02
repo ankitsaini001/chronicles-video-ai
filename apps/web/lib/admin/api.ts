@@ -1,10 +1,10 @@
-import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, InvalidAdminCursorError, isCostProvider, SUSPEND_REASON_MAX, type UsageProvider } from "@bytereel/db";
+import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, InvalidAdminCursorError, isCostProvider, SUSPEND_REASON_MAX, USER_ROLES, type UsageProvider } from "@bytereel/db";
 import { z } from "zod";
 import { API_MESSAGES, ApiProblem, type ApiErrorCode } from "../api/v1";
 
-// F34 admin request checks (API.md §14.9 I1–I6, I13–I15). No database here, so the tests run them
-// directly. Every admin route uses `admin: true` (403 `admin_only` for creators) and the shared
-// `admin` rate limit (120 per minute per admin).
+// F34 admin request checks (API.md §14.9 I1–I6, I13–I15, I16). No database here, so the tests run them
+// directly. Every admin route sets `access` (`staff` = manager or admin; `admin` = admins only, I16; 403
+// `admin_only` for anyone else) and uses the shared `admin` rate limit (120 per minute per person).
 
 type Issue = { path: string; message: string };
 const invalid = (issues: Issue[]) => new ApiProblem(400, "INVALID_INPUT", API_MESSAGES.INVALID_INPUT, { issues });
@@ -73,6 +73,11 @@ export const SetStatusBodySchema = z
   .refine((b) => b.status !== "suspended" || (b.reason ?? "").trim().length > 0, { error: "enter a reason", path: ["reason"] });
 
 export type SetStatusBody = z.infer<typeof SetStatusBodySchema>;
+
+/** I16 body: `role` creator | manager | admin, nothing else. */
+export const SetRoleBodySchema = z.strictObject({
+  role: z.enum(USER_ROLES, { error: `must be one of ${USER_ROLES.join(", ")}` }),
+});
 
 const STATUS: Record<AdminActionError["code"], number> = { NOT_FOUND: 404, ALREADY_EXISTS: 409, INVALID_STATE: 409, INVALID_INPUT: 400 };
 

@@ -25,11 +25,11 @@ import { runDbCommand } from "../tools/cli/db";
 // time), list paging, the request checks and the make-admin command's input checks. The database work
 // (transactions, totals that match seeded rows) is tested end to end in tools/e2e/f34-admin.ts.
 
-const user = (role: "creator" | "admin"): SessionUser => ({ id: "67330c1a9f1e4b2a7c0d1e01", name: "P", email: "p@example.com", role, timezone: "Asia/Kolkata", defaultLanguage: "en", defaultVoiceGender: "female", createdAt: "2026-11-12T04:30:00.000Z" });
+const user = (role: "creator" | "manager" | "admin"): SessionUser => ({ id: "67330c1a9f1e4b2a7c0d1e01", name: "P", email: "p@example.com", role, timezone: "Asia/Kolkata", defaultLanguage: "en", defaultVoiceGender: "female", createdAt: "2026-11-12T04:30:00.000Z" });
 
 describe("admin-only endpoints (the shared pipeline)", () => {
   const hits: string[] = [];
-  const deps = (role: "creator" | "admin" | null): ApiDeps => ({
+  const deps = (role: "creator" | "manager" | "admin" | null): ApiDeps => ({
     appOrigins: ["http://localhost:3230"],
     getUser: async () => (role ? user(role) : null),
     hitRateLimit: async (rule) => {
@@ -38,7 +38,7 @@ describe("admin-only endpoints (the shared pipeline)", () => {
     },
     logError: () => undefined,
   });
-  const endpoint: ApiEndpoint = { admin: true, rateLimit: API_RATE_LIMITS.adminPerUser, handle: async () => ({ ok: true }) };
+  const endpoint: ApiEndpoint = { access: "staff", rateLimit: API_RATE_LIMITS.adminPerUser, handle: async () => ({ ok: true }) };
   const get = () => new Request("http://localhost:3230/api/v1/admin/users");
 
   it("a creator gets 403 FORBIDDEN admin_only, before the rate limit counts", async () => {

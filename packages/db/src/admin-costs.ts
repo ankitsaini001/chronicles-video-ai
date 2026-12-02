@@ -59,7 +59,7 @@ export type CostSummary = {
   period: CostPeriod;
   priceList: typeof PRICE_LIST_SUMMARY;
   providers: ProviderCost[];
-  totals: CostAmounts & { calls: number; failedCalls: number; videos: number; perVideo: { paidNowInr: number; onPaidPlansInr: number } | null };
+  totals: CostAmounts & { calls: number; failedCalls: number; videos: number; perVideo: CostAmounts | null };
 };
 
 /** One aggregated group: same owner, provider, operation, model and UTC day. */
@@ -135,7 +135,12 @@ async function videosMade(db: Db, p: { from: Date; to: Date }, ownerIds?: Object
   return new Map(rows.map((r) => [r._id.toHexString(), r.n]));
 }
 
-const perVideo = (amounts: CostAmounts, videos: number) => (videos > 0 ? { paidNowInr: roundInr(amounts.paidNowInr / videos), onPaidPlansInr: roundInr(amounts.onPaidPlansInr / videos) } : null);
+/**
+ * ₹ per video (null with no video). F34 review S3: `unpricedCalls` comes along, so "on paid plans" per video
+ * shows the same "+ N calls: price unknown" note as the total it is divided from (never a silent ₹0).
+ */
+const perVideo = (amounts: CostAmounts, videos: number): CostAmounts | null =>
+  videos > 0 ? { paidNowInr: roundInr(amounts.paidNowInr / videos), onPaidPlansInr: roundInr(amounts.onPaidPlansInr / videos), unpricedCalls: amounts.unpricedCalls } : null;
 
 /** I13: one card per service, Gemini split by operation, totals and the cost per video. */
 export async function costSummary(db: Db, periodKey: string | null, now: Date = new Date()): Promise<CostSummary> {
@@ -176,7 +181,7 @@ export type UserCostRow = {
   gemini: CostAmounts;
   voice: CostAmounts;
   total: CostAmounts;
-  perVideo: { paidNowInr: number; onPaidPlansInr: number } | null;
+  perVideo: CostAmounts | null;
 };
 
 const zero = (): CostAmounts => ({ paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0 });
@@ -188,9 +193,10 @@ export const USER_COST_ROWS_MAX = 200;
 /**
  * I14: videos made, Gemini ₹, voice ₹, total and ₹ per video for every user with usage or videos in the
  * period, sorted by the total on paid plans (then paid now), biggest first. Rows of erased accounts are
- * one "Deleted user" row (their videos are gone, so its per-video cost is empty).
+ * one "Deleted user" row (their videos are gone, so its per-video cost is empty). At most 200 rows, the
+ * biggest first; `truncated` (F34 review N3) says more users had usage ("Top 200 users").
  */
-export async function costPerUser(db: Db, periodKey: string | null, now: Date = new Date()): Promise<{ period: CostPeriod; items: UserCostRow[] }> {
+export async function costPerUser(db: Db, periodKey: string | null, now: Date = new Date()): Promise<{ period: CostPeriod; items: UserCostRow[]; truncated: boolean }> {
   const period = parseCostPeriod(periodKey, now);
   const [groups, videos] = await Promise.all([usageGroups(db, inPeriod(period)), videosMade(db, period)]);
   const rows = new Map<string, { gemini: CostAmounts; voice: CostAmounts; total: CostAmounts }>();
@@ -230,7 +236,7 @@ export async function costPerUser(db: Db, periodKey: string | null, now: Date = 
     return { userId: user ? id : null, name: user?.name ?? null, email: user?.email ?? null, deleted: !user, videos: count, gemini: round(row.gemini), voice: round(row.voice), total, perVideo: perVideo(total, count) };
   });
   items.sort((a, b) => b.total.onPaidPlansInr - a.total.onPaidPlansInr || b.total.paidNowInr - a.total.paidNowInr || b.videos - a.videos || (a.email ?? "~").localeCompare(b.email ?? "~"));
-  return { period: periodResource(period), items: items.slice(0, USER_COST_ROWS_MAX) };
+  return { period: periodResource(period), items: items.slice(0, USER_COST_ROWS_MAX), truncated: items.length > USER_COST_ROWS_MAX };
 }
 
 export type CallLogItem = {

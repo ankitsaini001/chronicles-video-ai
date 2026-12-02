@@ -13,9 +13,10 @@ import type { SessionUser } from "../auth/session";
 // Kept free of Next.js and of the real database so the tests can run it with fakes
 // (lib/api/server.ts builds the real dependencies).
 //
-// F34: endpoints with `admin: true` (every /api/v1/admin/*) answer 403 FORBIDDEN, details.reason
-// "admin_only", to a signed-in user whose role is not admin (checked right after the session, before
-// the rate limit and the body).
+// F34: `access` (every /api/v1/admin/*), checked right after the session, before the rate limit and the
+// body: `staff` = manager or admin (I1–I6, I13–I15), `admin` = admins only (I16 change a role). Anyone else
+// signed in → 403 FORBIDDEN, details.reason "admin_only" (a creator: "You don't have access to this page.";
+// a manager on an admin-only endpoint: "Only an admin can do this.").
 // Still to add when the first endpoint needs it (F11 review):
 //   - Origin check opt-out, only for the Meta callbacks / anonymous J3 (verified by signature)
 
@@ -50,6 +51,8 @@ export const API_MESSAGES = {
   FORBIDDEN_ORIGIN: "Please reload the page and try again.",
   /** F34: a creator calling /api/v1/admin/* (API.md §14.9). */
   ADMIN_ONLY: "You don't have access to this page.",
+  /** F34: a manager calling an admin-only endpoint (I16). */
+  ADMIN_ROLE_ONLY: "Only an admin can do this.",
   INVALID_INPUT: "Please check the highlighted fields.",
   /** A request the page itself builds is wrong (Content-Type, Idempotency-Key, not JSON). */
   INVALID_REQUEST: "Please reload the page and try again.",
@@ -143,8 +146,12 @@ export interface ApiEndpoint<B = undefined> {
   body?: BodySchema<B>;
   /** API.md §6: an `Idempotency-Key` header is required; repeats replay the first answer. */
   idempotent?: boolean;
-  /** F34: admins only (`role === "admin"`); anyone else signed in → 403 FORBIDDEN `admin_only`. */
-  admin?: boolean;
+  /**
+   * F34: who may call it. `staff`: managers and admins (I1–I6, I13–I15); `admin`: admins only (I16).
+   * Anyone else signed in → 403 FORBIDDEN `admin_only`. Every /api/v1/admin/* route sets it (a unit test
+   * checks the route files).
+   */
+  access?: EndpointAccess;
   /**
    * F33 (B3): the part of the body that makes up the Idempotency-Key fingerprint (default: all of it).
    * B3 leaves the password out, so no hash of a password is ever stored in `idempotencyKeys`.
@@ -183,6 +190,15 @@ export class ApiProblem extends Error {
   }
 }
 
+export type EndpointAccess = "staff" | "admin";
+
+/** May this role use an endpoint with this `access`? (No `access`: any signed-in user.) */
+export function roleAllows(access: EndpointAccess | undefined, role: SessionUser["role"]): boolean {
+  if (access === "admin") return role === "admin";
+  if (access === "staff") return role === "admin" || role === "manager";
+  return true;
+}
+
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Runs one /api/v1 request through the shared pipeline. */
@@ -197,7 +213,9 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     const user = await deps.getUser(request);
     if (!user) return apiError(401, "UNAUTHENTICATED", API_MESSAGES.UNAUTHENTICATED, requestId);
-    if (endpoint.admin && user.role !== "admin") return apiError(403, "FORBIDDEN", API_MESSAGES.ADMIN_ONLY, requestId, { details: { reason: "admin_only" } });
+    if (!roleAllows(endpoint.access, user.role)) {
+      return apiError(403, "FORBIDDEN", user.role === "manager" ? API_MESSAGES.ADMIN_ROLE_ONLY : API_MESSAGES.ADMIN_ONLY, requestId, { details: { reason: "admin_only" } });
+    }
 
     const limit = await deps.hitRateLimit(endpoint.rateLimit, user.id);
     if (!limit.allowed) {

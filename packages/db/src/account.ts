@@ -307,9 +307,13 @@ export async function findPendingAccountDeletion(db: Db, email: string): Promise
  * Restore (DATABASE.md §6.7 step 3): the ops CLI (`via: ops_cli`, the default) and the admin page (F34 I6,
  * `via: admin` with the admin as `actorId`). Only while the request is pending and BEFORE `eraseAfter`.
  * One transaction: user → `active`, request → `cancelled`, audit `account.restored`. Cancelled posts stay
- * cancelled; Instagram must be connected again. False when it changed meanwhile.
+ * cancelled; Instagram must be connected again. False when it changed meanwhile. `clearLoginLock` (F34
+ * review N2, the admin page): the login lock is cleared too, like a reactivate.
  */
-export async function restoreAccount(db: Db, input: { requestId: ObjectId; ownerId: ObjectId; now?: Date; via?: "ops_cli" | "admin"; actorId?: ObjectId | null }): Promise<boolean> {
+export async function restoreAccount(
+  db: Db,
+  input: { requestId: ObjectId; ownerId: ObjectId; now?: Date; via?: "ops_cli" | "admin"; actorId?: ObjectId | null; clearLoginLock?: boolean },
+): Promise<boolean> {
   const now = input.now ?? new Date();
   const session = db.client.startSession();
   let done = false;
@@ -322,7 +326,8 @@ export async function restoreAccount(db: Db, input: { requestId: ObjectId; owner
         { session },
       );
       if (!request) return;
-      const user = await users(db).updateOne({ _id: input.ownerId, status: "deleting" }, { $set: { status: "active", updatedAt: now } }, { session });
+      const unlock = input.clearLoginLock ? { lockedUntil: null, failedLoginCount: 0 } : {};
+      const user = await users(db).updateOne({ _id: input.ownerId, status: "deleting" }, { $set: { status: "active", ...unlock, updatedAt: now } }, { session });
       if (user.modifiedCount !== 1) throw new Error("The account is not in the deleting state any more; nothing was changed.");
       await db
         .collection(AUDIT_LOGS_COLLECTION)

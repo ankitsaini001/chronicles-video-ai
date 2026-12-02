@@ -3,13 +3,13 @@ import { AddInviteBodySchema, allowlistQuery, toAdminProblem } from "@/lib/admin
 import { apiRoute } from "@/lib/api/server";
 import { ApiResult } from "@/lib/api/v1";
 
-// I1 GET /api/v1/admin/allowlist and I2 POST (docs/API.md §14.9; F34). Admins only (403 `admin_only`),
+// I1 GET /api/v1/admin/allowlist and I2 POST (docs/API.md §14.9; F34). Staff only (managers and admins; 403 `admin_only` for creators),
 // 120 per minute per admin. I1: newest first, `q` = email prefix, `limit` 1–100 (50), `cursor`.
 // I2: body { email, note? } → 201 AllowlistEntry; the same email twice → 409 ALREADY_EXISTS. One
 // transaction with the audit entry `allowlist.added`.
 
 export const GET = apiRoute({
-  admin: true,
+  access: "staff",
   rateLimit: API_RATE_LIMITS.adminPerUser,
   handle: async ({ db, request }) => {
     try {
@@ -21,7 +21,7 @@ export const GET = apiRoute({
 });
 
 export const POST = apiRoute({
-  admin: true,
+  access: "staff",
   rateLimit: API_RATE_LIMITS.adminPerUser,
   body: AddInviteBodySchema,
   handle: async ({ db, user, body }) => {

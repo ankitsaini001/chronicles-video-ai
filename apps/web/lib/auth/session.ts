@@ -1,4 +1,4 @@
-import { DEFAULT_TIMEZONE, isValidTimezone } from "@bytereel/db";
+import { DEFAULT_TIMEZONE, isStaffRole, isValidTimezone, toUserRole, type UserRole } from "@bytereel/db";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
@@ -28,7 +28,8 @@ export type SessionUser = {
   createdAt: string;
 };
 
-export type UserRole = "creator" | "admin";
+/** creator | manager | admin (packages/db/src/roles.ts; F34). */
+export type { UserRole };
 export type Language = "en" | "hi" | "hinglish";
 export type VoiceGender = "female" | "male";
 
@@ -58,12 +59,13 @@ export function toSessionUser(session: { user: BetterAuthUser } | null | undefin
   if (!session || session.user.status !== "active") return null;
   const u = session.user;
   // Values the server set at sign-up; anything unexpected falls back to the safe default
-  // (an unknown role reads as "creator", never "admin").
+  // (an unknown role reads as "creator", never "manager" or "admin"). Read fresh on every request (the
+  // cookie cache is off), so a role change (I16) counts from the user's next request, no logout needed.
   return {
     id: u.id,
     name: u.name,
     email: u.email,
-    role: u.role === "admin" ? "admin" : "creator",
+    role: toUserRole(u.role),
     timezone: typeof u.timezone === "string" && isValidTimezone(u.timezone) ? u.timezone : DEFAULT_TIMEZONE,
     defaultLanguage: LANGUAGES.find((l) => l === u.defaultLanguage) ?? "en",
     defaultVoiceGender: VOICE_GENDERS.find((g) => g === u.defaultVoiceGender) ?? "female",
@@ -110,13 +112,18 @@ export async function requireUser(): Promise<SessionUser> {
   return user;
 }
 
+/** F34: manager or admin (the roles that may open /admin). */
+export function isStaff(user: Pick<SessionUser, "role"> | null | undefined): boolean {
+  return user ? isStaffRole(user.role) : false;
+}
+
 /**
- * F34 /admin: the signed-in admin, or the normal "Page not found" for everyone else (signed out
- * included), so nobody learns the page exists (founder decision 2).
+ * F34 /admin: the signed-in staff member (manager or admin), or the normal "Page not found" for everyone
+ * else (creators and signed-out visitors), so nobody learns the page exists (founder decision 2).
  */
-export async function requireAdminOrNotFound(): Promise<SessionUser> {
+export async function requireStaffOrNotFound(): Promise<SessionUser> {
   const user = await getSessionUser();
-  if (!user || user.role !== "admin") notFound();
+  if (!user || !isStaff(user)) notFound();
   return user;
 }
 

@@ -9,12 +9,13 @@ import { JOBS_COLLECTION, type JobDocument, type JobState, type JobType } from "
 import { USER_COLLECTION } from "./login-guard";
 import { hasPostInFlight, invalidateOpenPosts, POSTS_COLLECTION, type PostDocument } from "./post-approval";
 import { PROJECTS_COLLECTION } from "./projects";
+import { isStaffRole, STAFF_ROLES, toUserRole, type UserRole } from "./roles";
 import { readUsageCount } from "./usage-counters";
 import { DEFAULT_TIMEZONE, isValidTimezone, USAGE_LIMITS, usagePeriods } from "./usage";
 
-// F34 Admin (API.md §14.9 I1–I6; DATABASE.md §4.1, §4.5, §7.2 row 16). Only admins reach these functions
-// (the API checks `role === "admin"` first). Every CHANGE is one transaction with its audit entry
-// (founder decision 3: changes are audited, page views are not):
+// F34 Admin (API.md §14.9 I1–I6, I16; DATABASE.md §4.1, §4.5, §7.2 row 16). Only staff (manager or admin,
+// roles.ts) reach these functions; I16 (change a role) only admins. The API checks the role first. Every
+// CHANGE is one transaction with its audit entry (founder decision 3: changes are audited, page views are not):
 //   - I2 add / I3 remove an invite: `allowlist.added` / `allowlist.removed` (no email in the audit entry:
 //     an audit entry outlives the invite, and the erase only anonymizes entries that point to a user).
 //   - I6 suspend: user `suspended`, every session deleted, `queued`/`running` jobs asked to stop,
@@ -24,7 +25,16 @@ import { DEFAULT_TIMEZONE, isValidTimezone, USAGE_LIMITS, usagePeriods } from ".
 //     so a post approved at the same moment either commits first (and is then invalidated here) or is
 //     refused (`not_active`).
 //   - I6 reactivate: `active` again, the login lock cleared; audit `user.reactivated`.
-//   - I6 restore: a `deleting` account before `eraseAfter` = the F33 restore (`restoreAccount`, `via: admin`).
+//   - I6 restore: a `deleting` account before `eraseAfter` = the F33 restore (`restoreAccount`, `via: admin`),
+//     the login lock cleared too.
+//   - I6 only touches CREATOR accounts (founder 2026-12-02): an admin or manager account is refused
+//     (`staff`, "Change their role to Creator first."), whatever the change. A staff account can only be
+//     suspended or deleting if it got there outside I6 (the database by hand, or its own B3 delete); an
+//     admin then makes it a creator first (I16 allows that in any status) and restores / reactivates it.
+//   - I16 role: creator | manager | admin, admins only, never your own; promoting needs an `active` account;
+//     a conditional write (role as read, + `status: active` when promoting) + audit `user.role_changed`
+//     `{ from, to }`. The same role → unchanged, no audit. Takes effect on the user's next request (the
+//     role is read from the database on every request; no logout).
 //   - make-admin (ops CLI only): role `admin`, audit `user.made_admin` `via: ops_cli`.
 // Admins see metadata only: never plan text, captions, videos or tokens.
 
@@ -35,6 +45,9 @@ export const ADMIN_MESSAGES = {
   USER_NOT_FOUND: "User not found.",
   SELF: "You can't suspend your own account.",
   SELF_CHANGE: "You can't change your own account here.",
+  SELF_ROLE: "You can't change your own role.",
+  STAFF: "This is an admin or manager account. Change their role to Creator first.",
+  ROLE_NOT_ACTIVE: "Only an active account can be made a manager or admin.",
   POST_IN_FLIGHT: "A post is being published to Instagram right now. Please try again in a few minutes.",
   DELETING: "This account is being deleted. Restore it instead.",
   ERASE_DUE: "The 30 days are over: this account is being erased and can't be restored.",
@@ -150,7 +163,7 @@ export type AdminUserResource = {
   id: string;
   name: string;
   email: string;
-  role: "creator" | "admin";
+  role: UserRole;
   status: UserStatus;
   createdAt: string;
   lastLoginAt: string | null;
@@ -211,7 +224,7 @@ async function toAdminUsers(db: Db, docs: AdminUserDocument[], now: Date): Promi
       id,
       name: d.name,
       email: d.email,
-      role: d.role === "admin" ? "admin" : "creator",
+      role: toUserRole(d.role),
       status: d.status,
       createdAt: iso(d.createdAt) ?? new Date(0).toISOString(),
       lastLoginAt: iso(d.lastLoginAt),
@@ -323,7 +336,8 @@ export type SetUserStatusResult = {
 
 /**
  * I6. `suspended` (reason required) or `active` (reactivate a suspended account, restore a deleting one
- * before its `eraseAfter`). Never your own account. Each change is one transaction with its audit entry.
+ * before its `eraseAfter`). Never your own account, never an admin or manager account (`staff`). Each
+ * change is one transaction with its audit entry.
  */
 export async function setUserStatus(
   db: Db,
@@ -333,8 +347,9 @@ export async function setUserStatus(
   const id = toObjectId(input.userId, ADMIN_MESSAGES.USER_NOT_FOUND);
   const adminId = toObjectId(input.adminId, ADMIN_MESSAGES.USER_NOT_FOUND);
   if (id.equals(adminId)) throw new AdminActionError("INVALID_STATE", input.status === "suspended" ? ADMIN_MESSAGES.SELF : ADMIN_MESSAGES.SELF_CHANGE, { reason: "self" });
-  const current = await users(db).findOne({ _id: id }, { projection: { status: 1 } });
+  const current = await users(db).findOne({ _id: id }, { projection: { status: 1, role: 1 } });
   if (!current) throw new AdminActionError("NOT_FOUND", ADMIN_MESSAGES.USER_NOT_FOUND);
+  if (isStaffRole(toUserRole(current.role))) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.STAFF, { reason: "staff" });
 
   let cancelledJobIds: ObjectId[] = [];
   let change: SetUserStatusResult["change"] = "unchanged";
@@ -350,7 +365,7 @@ export async function setUserStatus(
     }
   } else if (current.status === "suspended") {
     await inTransaction(db, async (session) => {
-      const moved = await users(db).updateOne({ _id: id, status: "suspended" }, { $set: { status: "active", lockedUntil: null, failedLoginCount: 0, updatedAt: now } }, { session });
+      const moved = await users(db).updateOne({ _id: id, status: "suspended", role: { $nin: [...STAFF_ROLES] } }, { $set: { status: "active", lockedUntil: null, failedLoginCount: 0, updatedAt: now } }, { session });
       if (moved.modifiedCount !== 1) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });
       await db.collection(AUDIT_LOGS_COLLECTION).insertOne(audit(adminId, "user.reactivated", { type: "user", id }, {}, now), { session });
     });
@@ -358,8 +373,17 @@ export async function setUserStatus(
   } else if (current.status === "deleting") {
     const request = await pendingDeletion(db, id);
     if (!request || !request.eraseAfter || request.eraseAfter.getTime() <= now.getTime()) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.ERASE_DUE, { reason: "erase_due" });
-    const restored = await restoreAccount(db, { requestId: request._id, ownerId: id, now, via: "admin", actorId: adminId });
-    if (!restored) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.ERASE_DUE, { reason: "erase_due" });
+    // F34 review N2: the restore also clears the login lock (like reactivate). It returns false, or throws a
+    // plain Error, when the request or the user changed meanwhile → "changed" (409), never a 500.
+    let restored = false;
+    try {
+      restored = await restoreAccount(db, { requestId: request._id, ownerId: id, now, via: "admin", actorId: adminId, clearLoginLock: true });
+    } catch (error) {
+      // Only restoreAccount's own plain Error ("not in the deleting state any more"); database errors go on.
+      if (!(error instanceof Error) || Object.getPrototypeOf(error) !== Error.prototype) throw error;
+      restored = false;
+    }
+    if (!restored) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });
     change = "restored";
   }
   const after = await users(db).findOne({ _id: id }, { projection: USER_PROJECTION });
@@ -372,11 +396,13 @@ export async function setUserStatus(
 async function suspendUser(db: Db, input: { id: ObjectId; adminId: ObjectId; reason: string; now: Date }): Promise<ObjectId[]> {
   const { id, now } = input;
   return inTransaction(db, async (session) => {
-    const user = await users(db).findOne({ _id: id }, { session, projection: { status: 1 } });
+    const user = await users(db).findOne({ _id: id }, { session, projection: { status: 1, role: 1 } });
+    // Made a manager or admin at the same moment (I16 writes the same user, so one of the two retries).
+    if (user && isStaffRole(toUserRole(user.role))) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.STAFF, { reason: "staff" });
     if (!user || user.status !== "active") throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });
     // Like B3: never while a post is being published (the running job could post afterwards).
     if (await hasPostInFlight(db, { ownerId: id }, session)) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.POST_IN_FLIGHT, { reason: "post_publishing" });
-    const moved = await users(db).updateOne({ _id: id, status: "active" }, { $set: { status: "suspended", updatedAt: now } }, { session });
+    const moved = await users(db).updateOne({ _id: id, status: "active", role: { $nin: [...STAFF_ROLES] } }, { $set: { status: "suspended", updatedAt: now } }, { session });
     if (moved.modifiedCount !== 1) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });
     await db.collection("session").deleteMany({ userId: id }, { session });
 
@@ -393,6 +419,44 @@ async function suspendUser(db: Db, input: { id: ObjectId; adminId: ObjectId; rea
     await db.collection(AUDIT_LOGS_COLLECTION).insertOne(audit(input.adminId, "user.suspended", { type: "user", id }, { reason: input.reason }, now), { session });
     return cancelled;
   });
+}
+
+// ---------- I16 role ----------
+
+export type SetUserRoleResult = { user: AdminUserResource; change: "changed" | "unchanged" };
+
+/**
+ * I16 (admins only; the API checks that). `creator` | `manager` | `admin` for another user. ONE transaction:
+ * a conditional write on the user (the role as read, and `status: active` when promoting) + audit
+ * `user.role_changed` `{ from, to }` with the admin as the actor (no email). The same role → unchanged, no
+ * audit. Refused: your own role (`self`), promoting an account that isn't `active` (`not_active`), the user
+ * changed meanwhile (`changed`). Making someone a creator works in any status.
+ */
+export async function setUserRole(db: Db, input: { adminId: string; userId: string; role: UserRole; now?: Date }): Promise<SetUserRoleResult> {
+  const now = input.now ?? new Date();
+  const id = toObjectId(input.userId, ADMIN_MESSAGES.USER_NOT_FOUND);
+  const adminId = toObjectId(input.adminId, ADMIN_MESSAGES.USER_NOT_FOUND);
+  if (id.equals(adminId)) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.SELF_ROLE, { reason: "self" });
+  const current = await users(db).findOne({ _id: id }, { projection: { status: 1, role: 1 } });
+  if (!current) throw new AdminActionError("NOT_FOUND", ADMIN_MESSAGES.USER_NOT_FOUND);
+  const from = toUserRole(current.role);
+  let change: SetUserRoleResult["change"] = "unchanged";
+  if (from !== input.role) {
+    const promoting = input.role !== "creator";
+    if (promoting && current.status !== "active") throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.ROLE_NOT_ACTIVE, { reason: "not_active" });
+    await inTransaction(db, async (session) => {
+      // The stored value exactly as read (a missing role matches null), so a change meanwhile is refused.
+      const filter: Document = { _id: id, role: current.role ?? null, ...(promoting ? { status: "active" } : {}) };
+      const moved = await users(db).updateOne(filter, { $set: { role: input.role, updatedAt: now } }, { session });
+      if (moved.modifiedCount !== 1) throw new AdminActionError("INVALID_STATE", ADMIN_MESSAGES.CHANGED, { reason: "changed" });
+      await db.collection(AUDIT_LOGS_COLLECTION).insertOne(audit(adminId, "user.role_changed", { type: "user", id }, { from, to: input.role }, now), { session });
+    });
+    change = "changed";
+  }
+  const after = await users(db).findOne({ _id: id }, { projection: USER_PROJECTION });
+  if (!after) throw new AdminActionError("NOT_FOUND", ADMIN_MESSAGES.USER_NOT_FOUND);
+  const [user] = await toAdminUsers(db, [after], now);
+  return { user: user!, change };
 }
 
 // ---------- Ops CLI: make-admin ----------

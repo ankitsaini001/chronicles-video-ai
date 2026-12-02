@@ -5,18 +5,19 @@ import { CostsPanel } from "@/components/admin/CostsPanel";
 import { InviteList } from "@/components/admin/InviteList";
 import { UsersPanel } from "@/components/admin/UsersPanel";
 import { cn } from "@/components/ui";
-import { getSessionUserOrNull, requireAdminOrNotFound } from "@/lib/auth/session";
+import { getSessionUserOrNull, isStaff, requireStaffOrNotFound } from "@/lib/auth/session";
 
 // /admin (F34; Stitch "Admin — Invite list" and "Admin — Users", docs/design/stitch/admin-*.html, with the
 // founder's fixes: eyebrow "ADMIN" only, tabs under the heading, the app's normal shell). Three tabs, the
 // tab in the URL (?tab=invites | users | costs): Invite list (I1–I3), Users (I4–I6 with the detail panel,
-// Suspend / Reactivate / Restore), API costs (I13–I15, read only). Admins only: anyone else gets the normal
-// "Page not found". The first page of each tab is read on the server; the rest goes through /api/v1/admin.
+// Suspend / Reactivate / Restore), API costs (I13–I15, read only). Staff only (managers and admins; the
+// heading stays "Admin" for both): anyone else gets the normal "Page not found". The first page of each tab
+// is read on the server; the rest goes through /api/v1/admin.
 
-/** The "Admin" title only for admins: everyone else's 404 page must not name the page (founder decision 2). */
+/** The "Admin" title only for staff: everyone else's 404 page must not name the page (founder decision 2). */
 export async function generateMetadata(): Promise<Metadata> {
   const user = await getSessionUserOrNull();
-  return user?.role === "admin" ? { title: "Admin" } : {};
+  return isStaff(user) ? { title: "Admin" } : {};
 }
 
 const TABS = [
@@ -28,7 +29,7 @@ type Tab = (typeof TABS)[number]["key"];
 
 export default async function AdminPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   // The layout checks too, but layouts don't re-run on every navigation.
-  const user = await requireAdminOrNotFound();
+  const user = await requireStaffOrNotFound();
   const raw = (await searchParams).tab;
   const tab: Tab = TABS.find((t) => t.key === raw)?.key ?? "invites";
   const settings = readDbConfig(process.env);
