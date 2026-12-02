@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { addInvite, closeMongoClient, ensureIndexes, getDb, indexesForFeatures, readDbConfig, type PostDocument, type ProjectDocument, type RenderDocument } from "@bytereel/db";
+import { openBrowser } from "@remotion/renderer";
 import { ObjectId } from "mongodb";
 
 /**
@@ -24,6 +25,17 @@ import { ObjectId } from "mongodb";
  * erase_due; API costs (I13–I15) match seeded providerUsage rows in a past month (an anonymized "Deleted
  * user" row and a model with no price included): per service, per user, the call log with paging; and the
  * users list's cost this month.
+ * Round 2 (founder 2026-12-02, the Manager role): I16 an admin makes a creator a manager (audit
+ * user.role_changed without the email; the same role again = no audit); the manager's NEXT request (same
+ * session) opens /admin and can use the invite list, users, suspend / reactivate / restore a CREATOR (restore
+ * clears the login lock, review N2) and the API costs (per-video unpriced calls, review S3; `truncated`, N3);
+ * the manager gets 403 admin_only on I16; nobody can suspend an admin or a manager (409 staff); your own role
+ * → 409 self; promoting a suspended account → 409 not_active; the admin demotes the manager → /admin is the
+ * 404 page and the API 403 on the next request, still logged in. In Remotion's headless Chrome (the page
+ * itself): the admin's Role control (disabled on your own row; the confirm dialog is modal, Tab stays inside,
+ * Esc closes it and focus goes back; after the change focus is on the result message, review N4) and badges;
+ * the manager sees no Role control and "Change their role to Creator first." on an admin; review S1: a slow
+ * Gemini call log answer is dropped after switching to ElevenLabs.
  *
  * TEMP FILES: never in /tmp. First, from the repo root: mkdir -p runs/.tmp && export TMPDIR="$PWD/runs/.tmp"
  * SAFETY: only the separate test database `bytereel_test`, ports 3230–3249 and a private Inngest on 8299.
@@ -572,7 +584,257 @@ async function main(): Promise<void> {
     JSON.stringify(cUser).slice(0, 200),
   );
 
+  await roles({ admin, c });
+
   console.log(`\n${passes} passed, ${failures} failed`);
+}
+
+/** Round 2 (founder 2026-12-02): the Manager role, I16, the staff rules, the screens and the S1 race. */
+async function roles({ admin, c }: { admin: Tester; c: Tester }): Promise<void> {
+  await clearLimits();
+  const m = await signUp("manager", "Mira Manager");
+  const m2 = await signUp("manager2", "Mohan Second");
+  const v = await signUp("victim", "Vikram Creator");
+  const roleOf = async (t: Tester) => (await userOf(t))?.role as string | undefined;
+  const putRole = (cookie: string, userId: string, role: string) => send(cookie, "PUT", `/api/v1/admin/users/${userId}/role`, { role });
+  const idOf = (t: Tester) => t.id.toHexString();
+  const STAFF_MESSAGE = "This is an admin or manager account. Change their role to Creator first.";
+
+  // ---------- I16: an admin makes a creator a manager ----------
+  check("before: the future manager gets the normal 404 on /admin", (await get(m.cookie, "/admin")).status === 404);
+  const promote = await putRole(admin.cookie, idOf(m), "manager");
+  const roleAudit = await audits({ action: "user.role_changed", "subject.id": m.id });
+  check(
+    "I16 admin makes a creator a manager → 200 AdminUser role manager; audit user.role_changed { from creator, to manager } by the admin, without the email",
+    promote.status === 200 && promote.json.role === "manager" && (await roleOf(m)) === "manager" && roleAudit.length === 1 && roleAudit[0]?.data?.from === "creator" && roleAudit[0]?.data?.to === "manager" && roleAudit[0]?.actorId?.equals(admin.id) && !JSON.stringify(roleAudit[0]).includes(m.email),
+    `${promote.status} ${JSON.stringify(promote.json).slice(0, 120)}`,
+  );
+  const same = await putRole(admin.cookie, idOf(m), "manager");
+  check("I16 the same role again → 200, unchanged, no second audit entry", same.status === 200 && same.json.role === "manager" && (await audits({ action: "user.role_changed", "subject.id": m.id })).length === 1);
+  const badRole = await putRole(admin.cookie, idOf(m), "owner");
+  const extraField = await send(admin.cookie, "PUT", `/api/v1/admin/users/${idOf(m)}/role`, { role: "admin", status: "active" });
+  const missing = await putRole(admin.cookie, new ObjectId().toHexString(), "manager");
+  check("I16 unknown role or an extra field → 400; unknown user → 404", badRole.status === 400 && extraField.status === 400 && missing.status === 404 && (await roleOf(m)) === "manager");
+  const selfRole = await putRole(admin.cookie, idOf(admin), "creator");
+  check("I16 your own role → 409 INVALID_STATE self 'You can't change your own role.', still admin", selfRole.status === 409 && selfRole.json.error?.details?.reason === "self" && selfRole.json.error?.message === "You can't change your own role." && (await roleOf(admin)) === "admin");
+
+  // ---------- the manager, on the next request (same session, no new log in) ----------
+  const mPage = await get(m.cookie, "/admin");
+  const mDash = await get(m.cookie, "/dashboard");
+  check("manager: /admin opens on the next load (same session): heading Admin, the form, the Admin link", mPage.status === 200 && mPage.text.includes("Invite someone") && mPage.text.includes("Admin ·") && mDash.text.includes('href="/admin"'));
+  const [mUsersTab, mCostsTab] = [await get(m.cookie, "/admin?tab=users"), await get(m.cookie, "/admin?tab=costs")];
+  check("manager: the Users and API costs tabs render", mUsersTab.status === 200 && mUsersTab.text.includes("Cost this month") && mCostsTab.status === 200 && mCostsTab.text.includes("Call log"));
+
+  const mEmail = `f34-mgr-invite-${tag}@example.com`;
+  const mAdd = await send(m.cookie, "POST", "/api/v1/admin/allowlist", { email: mEmail, note: "added by a manager" });
+  const mFind = await api(m.cookie, `/api/v1/admin/allowlist?q=${encodeURIComponent(mEmail)}`);
+  const mRemove = await send(m.cookie, "DELETE", `/api/v1/admin/allowlist/${mAdd.json.id}`);
+  check(
+    "manager: invite list add (invitedBy = the manager, audit by the manager), search, remove",
+    mAdd.status === 201 && mAdd.json.invitedBy === idOf(m) && mFind.json.items?.length === 1 && mRemove.status === 200 && (await audits({ action: "allowlist.added", actorId: m.id })).length === 1,
+    `${mAdd.status} ${mRemove.status}`,
+  );
+
+  const mUsers = await api(m.cookie, `/api/v1/admin/users?q=${encodeURIComponent(v.email)}`);
+  const mDetail = await api(m.cookie, `/api/v1/admin/users/${idOf(v)}`);
+  check("manager: users list and detail", mUsers.status === 200 && mUsers.json.items?.[0]?.id === idOf(v) && mDetail.status === 200 && mDetail.json.role === "creator");
+
+  const mSuspend = await send(m.cookie, "PATCH", `/api/v1/admin/users/${idOf(v)}`, { status: "suspended", reason: "Manager e2e test" });
+  check(
+    "manager: suspend a creator → 200 suspended, audit by the manager, the creator logged out",
+    mSuspend.status === 200 && mSuspend.json.status === "suspended" && (await audits({ action: "user.suspended", "subject.id": v.id }))[0]?.actorId?.equals(m.id) && (await me(v.cookie)) === 401,
+    `${mSuspend.status}`,
+  );
+  const promoteSuspended = await putRole(admin.cookie, idOf(v), "manager");
+  check(
+    "I16 promoting a suspended account → 409 INVALID_STATE not_active, still a creator, no audit entry",
+    promoteSuspended.status === 409 &&
+      promoteSuspended.json.error?.details?.reason === "not_active" &&
+      promoteSuspended.json.error?.message === "Only an active account can be made a manager or admin." &&
+      (await roleOf(v)) === "creator" &&
+      (await audits({ action: "user.role_changed", "subject.id": v.id })).length === 0,
+    `${promoteSuspended.status}`,
+  );
+  const mReactivate = await send(m.cookie, "PATCH", `/api/v1/admin/users/${idOf(v)}`, { status: "active" });
+  const vBack = await logIn(v.email, v.password);
+  check("manager: reactivate the creator → 200 active, can log in", mReactivate.status === 200 && (await userOf(v))?.status === "active" && vBack.status === 200);
+  v.cookie = vBack.cookie;
+  const vDelete = await send(v.cookie, "DELETE", "/api/v1/me", { password: v.password, confirm: "DELETE" }, { "idempotency-key": key() });
+  await db.collection("user").updateOne({ _id: v.id }, { $set: { lockedUntil: new Date(Date.now() + 10 * 60_000), failedLoginCount: 7 } });
+  const mRestore = await send(m.cookie, "PATCH", `/api/v1/admin/users/${idOf(v)}`, { status: "active" });
+  const vAfter = await userOf(v);
+  check(
+    "manager: restore a deleting creator → 200 active, the login lock cleared too (review N2), audit account.restored by the manager",
+    vDelete.status === 202 && mRestore.status === 200 && vAfter?.status === "active" && vAfter?.lockedUntil === null && vAfter?.failedLoginCount === 0 && (await audits({ action: "account.restored", "subject.id": v.id }))[0]?.actorId?.equals(m.id),
+    `${vDelete.status} ${mRestore.status}`,
+  );
+
+  const [mSummary, mPerUser, mCalls] = [
+    await api(m.cookie, "/api/v1/admin/costs?period=2026-06"),
+    await api(m.cookie, "/api/v1/admin/costs/users?period=2026-06"),
+    await api(m.cookie, "/api/v1/admin/costs/calls?provider=gemini&period=2026-06"),
+  ];
+  check(
+    "manager: API costs: summary (per video carries the 1 unpriced call, review S3), per user (truncated false, N3), call log",
+    mSummary.status === 200 && mSummary.json.totals?.calls === 7 && mSummary.json.totals?.perVideo?.unpricedCalls === 1 && mPerUser.status === 200 && mPerUser.json.truncated === false && mCalls.status === 200 && mCalls.json.items?.length === 5,
+    JSON.stringify(mSummary.json.totals?.perVideo),
+  );
+
+  const mOnRole = await putRole(m.cookie, idOf(c), "manager");
+  const mOwnRole = await putRole(m.cookie, idOf(m), "admin");
+  check(
+    "manager on I16 → 403 FORBIDDEN admin_only 'Only an admin can do this.' (their own role too); nothing changed",
+    mOnRole.status === 403 && mOnRole.json.error?.code === "FORBIDDEN" && mOnRole.json.error?.details?.reason === "admin_only" && mOnRole.json.error?.message === "Only an admin can do this." && mOwnRole.status === 403 && (await roleOf(c)) === "creator" && (await roleOf(m)) === "manager",
+  );
+  const cOnRole = await putRole(c.cookie, idOf(c), "admin");
+  check("a creator on I16 → 403 admin_only 'You don't have access to this page.'", cOnRole.status === 403 && cOnRole.json.error?.message === "You don't have access to this page." && (await roleOf(c)) === "creator");
+
+  // ---------- the page itself, in Remotion's headless Chrome ----------
+  const browser = await openBrowser("chrome", { logLevel: "error" });
+  try {
+    const page = await browser.newPage({ context: () => null, logLevel: "error", indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => undefined });
+    await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+    // Remotion types only the commands it uses itself; these are standard Chrome DevTools commands.
+    const cdp = page._client() as unknown as { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> };
+    const as = async (t: Tester) => {
+      await cdp.send("Network.clearBrowserCookies");
+      await cdp.send("Network.setCookie", { name: t.cookie.slice(0, t.cookie.indexOf("=")), value: t.cookie.slice(t.cookie.indexOf("=") + 1), domain: "localhost", path: "/" });
+    };
+    type BrowserPage = typeof page;
+    const js = (p: BrowserPage, expr: string) => p.evaluate(`(() => { try { return ${expr}; } catch { return null; } })()`) as Promise<unknown>;
+    const until = async (p: BrowserPage, expr: string, ms = 15_000): Promise<unknown> => {
+      const end = Date.now() + ms;
+      for (;;) {
+        const value = await js(p, expr);
+        if (value) return value;
+        if (Date.now() > end) return null;
+        await sleep(150);
+      }
+    };
+    const press = async (k: "Escape" | "Tab") => {
+      const code = k === "Escape" ? 27 : 9;
+      for (const type of ["rawKeyDown", "keyUp"] as const) await cdp.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+    };
+    /** /admin → Users, then the row of this email (clicked again until the page has hydrated). */
+    const openUser = async (email: string): Promise<boolean> => {
+      await page.goto({ url: `${base}/admin?tab=users`, timeout: 30_000 });
+      const q = JSON.stringify(email);
+      for (let i = 0; i < 60; i++) {
+        await js(page, `(() => { const row = [...document.querySelectorAll('[data-testid="user-row"]')].find((r) => r.textContent.includes(${q})); row?.querySelector("button")?.click(); return true; })()`);
+        if (await js(page, `(() => { const d = document.querySelector('[data-testid="user-detail"]'); return !!d && d.textContent.includes(${q}) && !!d.querySelector('[data-testid="user-actions"]'); })()`)) return true;
+        await sleep(250);
+      }
+      return false;
+    };
+    const testid = `document.activeElement?.dataset?.testid`;
+
+    await as(admin);
+    const ownOpen = await openUser(admin.email);
+    check(
+      "UI (admin): your own row: the Role control is disabled with 'You can't change your own role.'",
+      ownOpen && (await js(page, `document.querySelector('[data-testid="role-select"]')?.disabled === true && document.querySelector('[data-testid="user-role"]').textContent.includes("You can't change your own role.")`)) === true,
+    );
+    const m2Open = await openUser(m2.email);
+    await js(page, `(() => { const s = document.querySelector('[data-testid="role-select"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, "manager"); s.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    await until(page, `document.querySelector('[data-testid="role-open"]')?.disabled === false`);
+    await js(page, `(() => { document.querySelector('[data-testid="role-open"]').click(); return true; })()`);
+    const dialogText = await until(page, `(() => { const d = document.querySelector('[data-testid="role-dialog"]'); return d?.open && d.matches(":modal") && ${testid} === "role-confirm" ? d.textContent : null; })()`);
+    check(
+      "UI (admin): Role → Manager → 'Change role' opens a modal confirm dialog, focus on its button: 'Make <name> (<email>) a Manager?' + what managers can do",
+      m2Open && typeof dialogText === "string" && dialogText.includes(`Make Mohan Second (${m2.email}) a Manager?`) && dialogText.includes("They can't change roles."),
+      typeof dialogText === "string" ? dialogText.slice(0, 140) : String(dialogText),
+    );
+    for (let i = 0; i < 5; i++) await press("Tab");
+    const trapped = await js(page, `document.querySelector('[data-testid="role-dialog"]').contains(document.activeElement)`);
+    await press("Escape");
+    const escaped = await until(page, `!document.querySelector('[data-testid="role-dialog"]').open && ${testid} === "role-open"`);
+    check("UI (admin): Tab stays inside the dialog; Esc closes it and focus goes back to 'Change role'; nothing changed", trapped === true && escaped === true && (await roleOf(m2)) === "creator");
+    await js(page, `(() => { document.querySelector('[data-testid="role-open"]').click(); return true; })()`);
+    await until(page, `${testid} === "role-confirm"`);
+    await js(page, `(() => { document.querySelector('[data-testid="role-confirm"]').click(); return true; })()`);
+    const doneText = await until(page, `${testid} === "user-done" ? document.activeElement.textContent : null`);
+    const badge = await until(page, `[...document.querySelectorAll('[data-testid="user-row"]')].some((r) => r.textContent.includes(${JSON.stringify(m2.email)}) && r.querySelector('[data-testid="role-badge"]')?.textContent === "Manager")`);
+    check(
+      "UI (admin): confirm → m2 is a manager, focus on the result message '… is now a Manager.' (review N4), the Manager badge in the table",
+      typeof doneText === "string" && doneText.includes(`${m2.email} is now a Manager.`) && badge === true && (await roleOf(m2)) === "manager",
+      String(doneText),
+    );
+    const suspendOpen = await openUser(c.email);
+    await js(page, `(() => { document.querySelector('[data-testid="suspend-open"]').click(); return true; })()`);
+    const suspendFocus = await until(page, `document.querySelector('[data-testid="suspend-dialog"]')?.open && ${testid} === "suspend-reason"`);
+    await press("Escape");
+    const suspendBack = await until(page, `!document.querySelector('[data-testid="suspend-dialog"]').open && ${testid} === "suspend-open"`);
+    check("UI (admin): the Suspend dialog: focus on the reason, Esc closes it and focus goes back to 'Suspend account'", suspendOpen && suspendFocus === true && suspendBack === true && (await userOf(c))?.status === "active");
+
+    await as(m);
+    const mcOpen = await openUser(c.email);
+    check(
+      "UI (manager): a creator's panel has Suspend but no Role control",
+      mcOpen && (await js(page, `!document.querySelector('[data-testid="user-role"]') && !document.querySelector('[data-testid="role-select"]') && !!document.querySelector('[data-testid="suspend-open"]')`)) === true,
+    );
+    const maOpen = await openUser(admin.email);
+    const note = await js(page, `document.querySelector('[data-testid="staff-note"]')?.textContent`);
+    const adminBadge = await js(page, `[...document.querySelectorAll('[data-testid="user-row"]')].some((r) => r.textContent.includes(${JSON.stringify(admin.email)}) && r.querySelector('[data-testid="role-badge"]')?.textContent === "Admin")`);
+    check(
+      "UI (manager): an admin's panel: no Suspend, no Role control, 'Change their role to Creator first.' + 'Only an admin can change roles.'; the Admin badge",
+      maOpen && typeof note === "string" && note.includes("Change their role to Creator first.") && note.includes("Only an admin can change roles.") && adminBadge === true && (await js(page, `!document.querySelector('[data-testid="suspend-open"]') && !document.querySelector('[data-testid="role-select"]')`)) === true,
+      String(note),
+    );
+
+    // ---------- staff can't be suspended (by anyone) ----------
+    await clearLimits();
+    const mOnM2 = await send(m.cookie, "PATCH", `/api/v1/admin/users/${idOf(m2)}`, { status: "suspended", reason: "test" });
+    const mOnAdmin = await send(m.cookie, "PATCH", `/api/v1/admin/users/${idOf(admin)}`, { status: "suspended", reason: "test" });
+    const adminOnM2 = await send(admin.cookie, "PATCH", `/api/v1/admin/users/${idOf(m2)}`, { status: "suspended", reason: "test" });
+    check(
+      "a manager can't suspend another manager or an admin, and an admin can't suspend a manager → 409 INVALID_STATE staff 'Change their role to Creator first.'; nobody changed",
+      [mOnM2, mOnAdmin, adminOnM2].every((r) => r.status === 409 && r.json.error?.details?.reason === "staff" && r.json.error?.message === STAFF_MESSAGE) &&
+        (await userOf(m2))?.status === "active" &&
+        (await userOf(admin))?.status === "active" &&
+        (await audits({ action: "user.suspended", "subject.id": { $in: [m2.id, admin.id] } })).length === 0,
+      [mOnM2, mOnAdmin, adminOnM2].map((r) => `${r.status} ${r.json.error?.details?.reason}`).join(", "),
+    );
+
+    // ---------- the admin demotes the manager → no access on the next request ----------
+    const demote = await putRole(admin.cookie, idOf(m), "creator");
+    const demoteAudit = await audits({ action: "user.role_changed", "subject.id": m.id });
+    check("I16 the admin makes the manager a creator → 200, audit { from manager, to creator }", demote.status === 200 && demote.json.role === "creator" && demoteAudit.length === 2 && demoteAudit.some((a) => a.data?.from === "manager" && a.data?.to === "creator"));
+    const afterPage = await get(m.cookie, "/admin");
+    const afterApi = await api(m.cookie, "/api/v1/admin/users");
+    const afterDash = await get(m.cookie, "/dashboard");
+    check(
+      "demoted: on the next load /admin is the normal 404 (no Admin title), the API 403 admin_only, still logged in (no logout), no Admin link",
+      afterPage.status === 404 && !afterPage.text.includes("Admin ·") && !afterPage.text.includes("Invite list") && afterApi.status === 403 && afterApi.json.error?.details?.reason === "admin_only" && (await me(m.cookie)) === 200 && afterDash.status === 200 && !afterDash.text.includes('href="/admin"'),
+      `${afterPage.status} ${afterApi.status}`,
+    );
+
+    // ---------- review S1: a slow answer that is no longer the latest is dropped ----------
+    const now = new Date();
+    await db.collection("providerUsage").insertMany([
+      { schemaVersion: 1, ownerId: c.id, provider: "gemini", operation: "plan", model: "gemini-3.6-flash", status: "final", outcome: "ok", latencyMs: 1000, estCostInr: 0, units: { promptTokens: 1000, outputTokens: 100, characters: 0, renderSeconds: 0 }, at: now },
+    ]);
+    const race = await browser.newPage({ context: () => null, logLevel: "error", indent: false, pageIndex: 1, onBrowserLog: null, onLog: () => undefined });
+    await race.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+    await as(admin);
+    // TEST-ONLY: in this page the Gemini call log answers 3 seconds late.
+    await race.evaluateOnNewDocument(
+      `(() => { const real = window.fetch; window.fetch = async (...a) => { const u = String(a[0]?.url ?? a[0]); if (u.includes("/api/v1/admin/costs/calls") && u.includes("provider=gemini")) await new Promise((r) => setTimeout(r, 3000)); return real(...a); }; })()`,
+    );
+    await race.goto({ url: `${base}/admin?tab=costs`, timeout: 30_000 });
+    const pressed = await until(
+      race,
+      `(() => { const b = [...document.querySelectorAll('[aria-label="Service"] button')].find((x) => x.textContent === "ElevenLabs"); b?.click(); return b?.getAttribute("aria-pressed") === "true"; })()`,
+    );
+    await sleep(4500);
+    const models = (await js(race, `[...document.querySelectorAll('[data-testid="call-row"]')].map((r) => r.children[3].textContent)`)) as string[] | null;
+    check(
+      "S1: the slow Gemini call log (asked first) is dropped after switching to ElevenLabs: only ElevenLabs calls are shown",
+      pressed === true && Array.isArray(models) && models.length > 0 && models.every((x) => x.startsWith("eleven_")),
+      JSON.stringify(models),
+    );
+  } finally {
+    await browser.close({ silent: true });
+  }
 }
 
 main()
