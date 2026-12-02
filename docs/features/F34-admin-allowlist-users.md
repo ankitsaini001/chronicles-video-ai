@@ -97,10 +97,17 @@ One file: `packages/db/src/price-list.ts` (sources and the date checked are in i
 - **Names:** `packages/db/src/roles.ts` (`creator` | `manager` | `admin`, "staff" = manager or admin; a missing or unknown stored value reads as creator). Each admin route says `access: "staff"` (I1–I6, I13–I15) or `access: "admin"` (I16) in the shared pipeline; the page uses `requireStaffOrNotFound`. A unit test reads every route file under `app/api/v1/admin` and fails if one has no `access`.
 - **Error codes:** not allowed → `403 FORBIDDEN` `admin_only` ("You don't have access to this page." for a creator, "Only an admin can do this." for a manager on I16), before the rate limit counts. I16: your own role → `409 INVALID_STATE` `self`; promoting a non-active account → `409` `not_active`; changed meanwhile → `409` `changed`; bad body `400`; unknown user `404`. I6 on a staff account → `409` `staff`.
 - **Staff in suspended / deleting states (rule 4):** I6 only ever changes **creator** accounts, for every change (suspend, reactivate, restore) and whoever asks. A staff account can only be suspended or deleting if it got there outside I6 (the database by hand, or its own Settings → Delete account): an admin then makes it a creator (I16 allows that in any status), restores or reactivates it, and promotes it again if wanted. Managers can't do that path (they can't change roles): the panel tells them "Only an admin can change roles."
-- **Always one admin:** nobody can change their own role, so the admin making a change stays an admin.
+- **Keeping an admin:** nobody can change their own role, and the last active admin can't delete their account (Settings → Delete account: `409 last_admin` "You're the only admin. Make someone else an admin first.", shown in the dialog; the ops `delete-account` prints a warning and goes on). Two admins demoting each other, or closing their accounts, at the same moment is an accepted risk (founder's simple-and-safe rule). If no admin is left anyway, the way back is `npm run db -- restore-account <email>` (within the 30 days) or `npm run db -- make-admin <email>`.
 - **Race with a promotion:** the suspend transaction reads the role again and its write needs a non-staff role; I16 writes the same user, so one of the two retries and sees the other's result.
 - **Review fixes:** S1 (each list drops an answer that is no longer the latest; Load more continues the list it belongs to and is dropped if the search / service / period changed), S3 (`perVideo` carries `unpricedCalls`; the page shows "+ N calls: price unknown"), N2 (restore via admin clears the login lock; a "changed meanwhile" restore is `409 changed`, never a 500), N3 (`truncated` → "Top 200 users"), N4 (focus on the result message after a change), N5 (long reasons wrap), N6 ("suspended" everywhere, the Publish page says "Needs approval: your account was suspended"). S2 and N1 skipped by the founder (model names match; indexes wait for real users).
 - **Dialog focus (found by the new browser e2e):** React's `autoFocus` ran before `showModal()`, so the dialog focused Cancel; and Cancel / Esc focused the opener while the page behind the modal was still inert. Now the dialog focuses its `data-autofocus` element after opening, and the opener gets the focus back once the dialog has closed.
+
+### Round 2 review follow-ups (2026-12-02; no MUST items)
+- **SHOULD 1, last admin:** the guard above, checked inside B3's transaction (`isLastActiveAdmin` in packages/db/src/account.ts; `allowLastAdmin` only for the ops command).
+- **SHOULD 2:** the API costs tab has two problem lines, one for the summary / cost per user (with **Try again**, which loads the current period again) and one in the call log card; each is cleared only by its own next answer.
+- **NICE 1:** the restore's "changed meanwhile" error is `AccountStateChangedError` (exported from account.ts), mapped with `instanceof`; the CLI output is unchanged.
+- **NICE 2:** the same dialog-focus fix in Settings → Delete account (focus in the password field, back to the button after Esc / "Keep my account") and in the My videos Rename / Archive dialogs (back to the card's menu button once the dialog has closed; checked once in the browser, the F21 e2e is HTTP only).
+- **NICE 3:** one definition of "staff": `isStaffRole` in roles.ts, used by the API pipeline and, through the new client-safe subpath `@bytereel/db/roles`, by the Users panel (the main `@bytereel/db` entry would pull the MongoDB driver into the page bundle). The unused `isUserRole` is gone.
 
 ## Steps
 1. ✅ Design (Stitch): Invite list tab, Users tab, user detail panel, Suspend and Restore dialogs, API costs tab (summary, cost per user, call log), the Admin link in the top bar. Founder approved (Invite list and Users; API costs built in the same style).
@@ -112,7 +119,8 @@ One file: `packages/db/src/price-list.ts` (sources and the date checked are in i
 7. ✅ Round 2 screens: badges, the Role control + confirm dialog (admins only), the staff note instead of Suspend, S1, N4, N5, N6; the dialog focus fix.
 8. ✅ Round 2 tests: `tools/e2e/f34-admin.ts` 104/104 (now also in Remotion's headless Chrome for the Role control, the dialogs' focus and the S1 race); F33 73/73, F28 43/43, F11 all passed.
 9. ✅ Round 2 docs: API.md (§3.1 roles, §4.2 FORBIDDEN, §10.3, §12 with I16 = 63 operations, §13, §14.9 roles / access / I6 / I13 / I14 / I16), openapi.yaml (UserRole, I16, UpdateUserRoleRequest, perVideo, truncated), DATABASE.md §4.1 and §4.16, ARCHITECTURE §24.3, this file, the tracker.
-10. Code review of round 2, then the founder test.
+10. ✅ Code review of round 2 (no MUST items) and its follow-ups: the last-admin guard, the cost tab's two problem lines with Try again, `AccountStateChangedError`, the dialog focus in Settings and My videos, one `isStaffRole`.
+11. Founder test.
 
 ## How we test it (done when all are ticked)
 - [x] A non-admin can't open /admin (e2e: 404 page for a creator and a signed-out visitor, 403 admin_only from the API)
@@ -128,7 +136,8 @@ One file: `packages/db/src/price-list.ts` (sources and the date checked are in i
 - [x] Your own role is refused; promoting a suspended account is refused; the same role again writes nothing (e2e + unit)
 - [x] The Role dialog: modal, focus on its button, Tab stays inside, Esc closes it and focus goes back; after a change focus is on the result (e2e in the browser)
 - [x] A slow, no-longer-latest answer is dropped (S1; e2e in the browser on the call log)
-- [ ] Code review of round 2 passed (code-reviewer agent)
+- [x] Code review of round 2 passed (code-reviewer agent; no MUST items, follow-ups done)
+- [x] The last active admin can't delete their account (B3 409 last_admin, shown in the dialog; the ops dry run warns); with a second active admin it's allowed (e2e + unit)
 - [ ] Founder tested it and said OK
 
 ## Founder test (about 10 minutes, no AI cost)
@@ -151,3 +160,4 @@ One file: `packages/db/src/price-list.ts` (sources and the date checked are in i
 | 2026-12-02 | Founder OK of the price list ("ok for price list"); numbers in `packages/db/src/price-list.ts` unchanged |
 | 2026-12-02 | Founder approved round 2 ("start"): the Manager role and role changes from the page (decisions 8–9) + the review fixes |
 | 2026-12-02 | Round 2 built: roles.ts, `access: "staff" \| "admin"`, I16 with its audit, I6 only on creator accounts, badges, the Role control and dialog, the review fixes, the dialog focus fix (found by the new browser e2e); unit 1,461, e2e F34 104/104, F33 73/73, F28 43/43, F11 all passed; docs. Status stays Testing; waiting for the code review of round 2 and the founder's test |
+| 2026-12-02 | Code review of round 2: no MUST items. Follow-ups built: the last active admin can't delete their account (409 last_admin, dialog message, ops warning), the cost tab's separate problem lines + Try again, `AccountStateChangedError`, dialog focus in Settings → Delete account and My videos Rename / Archive, one `isStaffRole` (`@bytereel/db/roles`). The F21 e2e's field list caught up with F23's additive `activeJobState` / `videoFromOlderVersion`. Unit 1,466; e2e F34 110/110, F33 73/73, F28 43/43, F21 73/73, F11 all passed. Waiting for the founder's test |
