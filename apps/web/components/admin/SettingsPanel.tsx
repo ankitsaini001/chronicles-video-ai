@@ -8,20 +8,23 @@ import { formatNumber } from "@/lib/admin/format";
 import { AdminCard, inputClass, Notice } from "./AdminUi";
 
 // Admin → Settings (F35, founder 2026-12-02; admins only). The start of the global settings (API.md I11/I12):
-// for now ONLY "Password reset emails": per email address per 24 hours (1–10) and per day for the whole app
-// (0–100; 0 switches reset by email off; 100 is Resend's free daily limit). "Sent today: N of M" (India day).
-// Save sends the version the page read: another admin's save in between → "Settings were changed by someone
-// else. Reload and try again." A7 reads the settings directly, so a save applies at once ("Saved.").
+// for now ONLY "Password reset emails": per email address per day (India time) (1–10) and per day for the whole
+// app (0–100; 0 switches reset by email off; 100 is Resend's free daily limit). "Sent today: N of M" (India
+// day). Save sends the version the page read: another admin's save in between → "Settings were changed by
+// someone else. Reload and try again." with Reload settings. A7 reads the settings directly, so a save applies
+// at once ("Saved."). Focus (review N2): after a save, the result message; after a stale save, the Reload
+// button; after another problem, the problem message; after a field error, that field.
 // F36 adds limits, ceilings, models, voices and maintenance as more sections here.
 
-type Field = "resetPerAddressPer24h" | "resetPerDayApp";
+type Field = "resetPerAddressPerDay" | "resetPerDayApp";
 type Ranges = Record<Field, { min: number; max: number }>;
+type Problem = { text: string; stale: boolean };
 
 const FIELDS: { key: Field; label: string; help: string }[] = [
   {
-    key: "resetPerAddressPer24h",
-    label: "Reset emails per email address, per 24 hours (1–10)",
-    help: "Counted for every address typed, with or without an account, so the limit never tells whether an account exists.",
+    key: "resetPerAddressPerDay",
+    label: "Reset emails per email address, per day (India time) (1–10)",
+    help: "Counted from midnight to midnight IST for every address typed, with or without an account, so the limit never tells whether an account exists.",
   },
   {
     key: "resetPerDayApp",
@@ -30,19 +33,30 @@ const FIELDS: { key: Field; label: string; help: string }[] = [
   },
 ];
 
+const valuesOf = (s: AdminSettingsView): Record<Field, string> => ({ resetPerAddressPerDay: String(s.emails.resetPerAddressPerDay), resetPerDayApp: String(s.emails.resetPerDayApp) });
+
 export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView; ranges: Ranges }) {
   const [settings, setSettings] = useState(initial);
-  const [values, setValues] = useState<Record<Field, string>>({ resetPerAddressPer24h: String(initial.emails.resetPerAddressPer24h), resetPerDayApp: String(initial.emails.resetPerDayApp) });
+  const [values, setValues] = useState<Record<Field, string>>(valuesOf(initial));
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
-  const [problem, setProblem] = useState<{ text: string; stale: boolean } | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const doneRef = useRef<HTMLDivElement>(null);
+  const problemRef = useRef<HTMLDivElement>(null);
+  const reloadRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (done) doneRef.current?.focus();
   }, [done]);
+
+  // Review N2: a stale save → the Reload button; any other problem → the message itself.
+  useEffect(() => {
+    if (!problem) return;
+    if (problem.stale) reloadRef.current?.focus();
+    else problemRef.current?.focus();
+  }, [problem]);
 
   function check(): Partial<Record<Field, string>> {
     const found: Partial<Record<Field, string>> = {};
@@ -69,7 +83,7 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
     if (Object.keys(found).length > 0) return showErrors(found);
     setErrors({});
     setBusy(true);
-    const emails = { resetPerAddressPer24h: Number(values.resetPerAddressPer24h), resetPerDayApp: Number(values.resetPerDayApp) };
+    const emails = { resetPerAddressPerDay: Number(values.resetPerAddressPerDay), resetPerDayApp: Number(values.resetPerDayApp) };
     const answer = await apiSend<AdminSettingsView>("PUT", "/api/v1/admin/settings", { expectedVersion: settings.version, emails });
     setBusy(false);
     if (answer.ok) {
@@ -90,9 +104,10 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
 
   async function reload() {
     const answer = await apiSend<AdminSettingsView>("GET", "/api/v1/admin/settings");
-    if (!answer.ok) return setProblem({ text: answer.message, stale: false });
+    // Review N2: a failed reload keeps the Reload button (the page still holds the old version).
+    if (!answer.ok) return setProblem({ text: answer.message, stale: true });
     setSettings(answer.json);
-    setValues({ resetPerAddressPer24h: String(answer.json.emails.resetPerAddressPer24h), resetPerDayApp: String(answer.json.emails.resetPerDayApp) });
+    setValues(valuesOf(answer.json));
     setErrors({});
     setProblem(null);
     setDone("Reloaded. These are the saved settings now.");
@@ -147,9 +162,17 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
           ))}
           {problem && (
             <div className="flex flex-col gap-2.5" data-testid="settings-problem">
-              <Notice tone="problem">{problem.text}</Notice>
+              <div ref={problemRef} tabIndex={-1} className="rounded-xl outline-none focus-visible:outline-2 focus-visible:outline-gold-cream" data-testid="settings-problem-text">
+                <Notice tone="problem">{problem.text}</Notice>
+              </div>
               {problem.stale && (
-                <button type="button" onClick={() => void reload()} className="min-h-11 cursor-pointer self-start rounded-full border border-line px-5 py-2.5 text-sm font-medium text-text transition hover:border-amber/40" data-testid="settings-reload">
+                <button
+                  ref={reloadRef}
+                  type="button"
+                  onClick={() => void reload()}
+                  className="min-h-11 cursor-pointer self-start rounded-full border border-line px-5 py-2.5 text-sm font-medium text-text transition hover:border-amber/40"
+                  data-testid="settings-reload"
+                >
                   Reload settings
                 </button>
               )}
