@@ -15,6 +15,8 @@ import { AdminCard, LoadMore, Notice, tableHead } from "./AdminUi";
 // Calls whose model has no price say "price unknown" instead of ₹0 (the per-video cost too, review S3).
 // Never what a creator typed. Review S1: an answer that is no longer the latest (another period chip or
 // service was chosen meanwhile, or a Load more for another log) is dropped. Review N3: "Top 200 users".
+// Round 2 review: the summary / cost per user and the call log each have their own problem line, cleared
+// only by their own next answer; the summary's has "Try again" (loads the current period again).
 
 type UsersAnswer = { items: UserCostRow[]; truncated: boolean };
 type CallsAnswer = { items: CallLogItem[]; nextCursor: string | null };
@@ -103,7 +105,11 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
   const [logProvider, setLogProvider] = useState<LogProvider>("gemini");
   const [calls, setCalls] = useState<CallLog | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  /** The summary / cost per user loader's problem (with "Try again"). */
+  const [summaryProblem, setSummaryProblem] = useState<string | null>(null);
+  /** The call log loader's problem (shown in the call log card). */
+  const [callsProblem, setCallsProblem] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const months = recentMonths();
   const first = useRef(true);
   /** Bumped by every period change: an older period's summary / cost per user is dropped. */
@@ -116,9 +122,9 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
     const mine = ++summarySeq.current;
     const [s, u] = await Promise.all([withSummary ? apiSend<CostSummary>("GET", `/api/v1/admin/costs?period=${p}`) : null, apiSend<UsersAnswer>("GET", `/api/v1/admin/costs/users?period=${p}`)]);
     if (mine !== summarySeq.current) return;
-    if (s && !s.ok) return setProblem(s.message);
-    if (!u.ok) return setProblem(u.message);
-    setProblem(null);
+    if (s && !s.ok) return setSummaryProblem(s.message);
+    if (!u.ok) return setSummaryProblem(u.message);
+    setSummaryProblem(null);
     if (s) setSummary(s.json);
     setUsers(u.json);
   }
@@ -130,8 +136,8 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
     const answer = await apiSend<CallsAnswer>("GET", `/api/v1/admin/costs/calls?${params.toString()}`);
     if (cursor) setLoadingMore(false);
     if (mine !== callsSeq.current) return;
-    if (!answer.ok) return setProblem(answer.message);
-    setProblem(null);
+    if (!answer.ok) return setCallsProblem(answer.message);
+    setCallsProblem(null);
     setCalls((old) => {
       if (!cursor) return { ...answer.json, provider, period: p };
       // A Load more counts only for the log it was asked for (same service, same period, same page).
@@ -176,7 +182,23 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
         <span className="font-mono text-[11px] text-muted">{summary.period.label} · India time</span>
       </div>
 
-      {problem && <Notice tone="problem">{problem}</Notice>}
+      {summaryProblem && (
+        <Notice tone="problem" testId="cost-summary-problem">
+          {summaryProblem}{" "}
+          <button
+            type="button"
+            disabled={retrying}
+            onClick={() => {
+              setRetrying(true);
+              void loadSummary(period, true).finally(() => setRetrying(false));
+            }}
+            className="ml-1 inline-flex min-h-9 cursor-pointer items-center rounded-full border border-line px-3.5 text-[13px] font-medium text-text transition hover:border-amber/40 disabled:opacity-50"
+            data-testid="cost-summary-retry"
+          >
+            {retrying ? "Trying…" : "Try again"}
+          </button>
+        </Notice>
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {summary.providers.map((p) => (
@@ -283,6 +305,13 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
             ))}
           </div>
         </div>
+        {callsProblem && (
+          <div className="px-5 pb-3 sm:px-6">
+            <Notice tone="problem" testId="cost-calls-problem">
+              {callsProblem}
+            </Notice>
+          </div>
+        )}
         <div className="relative w-full overflow-x-auto">
           <table className="w-full min-w-[860px] border-collapse text-left">
             <thead>

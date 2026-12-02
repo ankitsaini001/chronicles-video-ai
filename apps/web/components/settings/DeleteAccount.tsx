@@ -12,7 +12,10 @@ import { SettingsCard } from "./SettingsCard";
 // "Delete my account" stays disabled until a password is typed and the confirmation is exactly DELETE.
 // B3 DELETE /api/v1/me with a new Idempotency-Key per click. 202 → the session cookie is gone → the log in
 // page with "Your account is closed". Wrong password, a post being published (409) or too many tries
-// (429) show one plain line in the dialog.
+// (429) show one plain line in the dialog; so does F34's "You're the only admin. Make someone else an admin
+// first." (409 last_admin). Focus (F34 review): the password field gets it once the dialog is open (React's
+// autoFocus would run before showModal()), and the button gets it back once the dialog has closed (the page
+// behind a modal is inert until then).
 
 const BULLETS = [
   ["Straight away:", "you're signed out everywhere, scheduled posts are cancelled and Instagram is disconnected."],
@@ -38,22 +41,31 @@ export function DeleteAccount() {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const ready = password.length > 0 && confirm === "DELETE" && !busy;
+  /** Set by "Keep my account" / Esc: give the focus back to the button once the dialog is closed. */
+  const refocusOpener = useRef(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
+    if (!open && refocusOpener.current) {
+      refocusOpener.current = false;
+      openerRef.current?.focus();
+    }
   }, [open]);
 
   function close() {
     if (busy) return;
+    refocusOpener.current = true;
     setOpen(false);
     setPassword("");
     setConfirm("");
     setPasswordError(null);
     setProblem(null);
-    openerRef.current?.focus();
   }
 
   // Keep Tab inside the dialog (the browser already makes the page behind it inert).
@@ -143,7 +155,7 @@ export function DeleteAccount() {
               label="Your password"
               autoComplete="current-password"
               placeholder="Enter your password"
-              autoFocus
+              data-autofocus
               value={password}
               maxLength={128}
               onChange={(e) => setPassword(e.target.value)}

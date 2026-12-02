@@ -1,6 +1,7 @@
 "use client";
 
-import type { AdminUserDetail, AdminUserResource, UserRole } from "@bytereel/db";
+import type { AdminUserDetail, AdminUserResource } from "@bytereel/db";
+import { isStaffRole, type UserRole } from "@bytereel/db/roles";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiSend } from "@/components/storyboard/client";
 import { cn } from "@/components/ui";
@@ -22,7 +23,6 @@ type Status = "" | "active" | "suspended" | "deleting";
 type Filter = { q: string; status: Status };
 
 const ROLE_LABELS: Record<UserRole, string> = { creator: "Creator", manager: "Manager", admin: "Admin" };
-const isStaffRole = (role: UserRole) => role === "admin" || role === "manager";
 
 /** What a new role means, in the confirm dialog. */
 const ROLE_MEANING: Record<UserRole, string> = {
