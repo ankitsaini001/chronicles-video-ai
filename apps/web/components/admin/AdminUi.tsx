@@ -91,13 +91,20 @@ export function SearchBox({ value, onChange, placeholder, label, className }: { 
 export const inputClass =
   "min-h-11 w-full rounded-xl border border-line bg-surface-2 px-4 py-2.5 text-[15px] text-text placeholder:text-muted/60 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-gold-cream disabled:opacity-50";
 
-/** The modal dialog (F33 pattern). `open` drives showModal()/close(); `onClose` runs on Esc and Cancel. */
+/**
+ * The modal dialog (F33 pattern). `open` drives showModal()/close(); `onClose` runs on Esc and Cancel.
+ * The element marked `data-autofocus` gets the focus once the dialog is open (React's autoFocus runs
+ * before showModal(), which would then move the focus to the first button, e.g. Cancel).
+ */
 export function AdminDialog({ open, onClose, labelledBy, busy, danger = false, testId, children }: { open: boolean; onClose: () => void; labelledBy: string; busy: boolean; danger?: boolean; testId?: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
 

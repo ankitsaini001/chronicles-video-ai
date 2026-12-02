@@ -227,6 +227,8 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
   const [dialogProblem, setDialogProblem] = useState<string | null>(null);
   /** The button that opened the dialog: focus goes back to it on Cancel / Esc. */
   const openerRef = useRef<HTMLButtonElement | null>(null);
+  /** Set by Cancel / Esc: once the dialog is closed (the page behind it is inert until then), refocus the opener. */
+  const refocusOpener = useRef(false);
   /** Review N4: after a change, focus moves to the result message (the button that was used may be gone). */
   const doneRef = useRef<HTMLDivElement>(null);
 
@@ -245,6 +247,14 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
     if (done) doneRef.current?.focus();
   }, [done]);
 
+  // Runs after AdminDialog's own effect has closed the dialog (child effects run first).
+  useEffect(() => {
+    if (dialog === null && refocusOpener.current) {
+      refocusOpener.current = false;
+      openerRef.current?.focus();
+    }
+  }, [dialog]);
+
   function openDialog(which: "suspend" | "restore" | "role", opener: HTMLButtonElement) {
     openerRef.current = opener;
     setDialogProblem(null);
@@ -253,10 +263,10 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
 
   function closeDialog() {
     if (busy) return;
+    refocusOpener.current = true;
     setDialog(null);
     setReason("");
     setDialogProblem(null);
-    openerRef.current?.focus();
   }
 
   /** One change (I6 status or I16 role); on success the row and the panel show the new state. */
@@ -476,7 +486,7 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
           </ul>
           <label className="flex flex-col gap-2">
             <span className="text-sm font-medium text-text">Reason (only admins and managers see it)</span>
-            <textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} rows={3} autoFocus disabled={busy} className={cn(inputClass, "resize-none")} data-testid="suspend-reason" />
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} rows={3} data-autofocus disabled={busy} className={cn(inputClass, "resize-none")} data-testid="suspend-reason" />
             <span className="text-right font-mono text-[11px] text-muted">{reason.length} / 200</span>
           </label>
           <DialogProblem text={dialogProblem} testId="suspend-problem" />
@@ -508,7 +518,7 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
             </button>
             <button
               type="button"
-              autoFocus
+              data-autofocus
               onClick={() => void setStatus({ status: "active" }, `${user.email} is restored and can log in again.`, true)}
               disabled={busy}
               data-testid="restore-confirm"
@@ -536,7 +546,7 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
             </button>
             <button
               type="button"
-              autoFocus
+              data-autofocus
               onClick={() =>
                 void change(
                   { method: "PUT", path: `/api/v1/admin/users/${userId}/role`, body: { role: roleChoice } },
