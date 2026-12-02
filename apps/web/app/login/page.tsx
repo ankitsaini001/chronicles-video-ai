@@ -6,7 +6,7 @@ import { redirectIfSignedIn } from "@/lib/auth/session";
 import { SITE } from "@/lib/site";
 
 // Log in (F09, Stitch "Log in", docs/design/stitch/login.html; docs/API.md A2).
-// Already signed in → My videos. No password-reset email in V1: the team sends a reset link (F35).
+// Already signed in → My videos. F35: "Forgot your password?" opens /forgot-password (reset by email; always shown).
 // F33: after "Delete my account" the Settings page comes here with ?closed=1, and a short note says the
 // account is closed and how to undo it within the 30 days.
 
@@ -43,9 +43,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       )}
       <LoginForm />
       <p className="mt-5 text-center text-[13px] text-muted">
-        Forgot your password?{" "}
-        <Link href="/contact" className="transition-colors hover:text-gold-cream hover:underline">
-          Contact the {SITE.name} team.
+        <Link href="/forgot-password" data-testid="forgot-link" className="font-medium text-amber transition-colors hover:text-gold-cream hover:underline">
+          Forgot your password?
         </Link>
       </p>
     </AuthShell>

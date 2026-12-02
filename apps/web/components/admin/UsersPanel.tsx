@@ -17,6 +17,9 @@ import { AdminCard, AdminDialog, inputClass, LoadMore, Notice, SearchBox, Status
 // (Creator / Manager / Admin + a confirm dialog, I16) only for admins, disabled on your own row; I6 only on
 // creator accounts (staff: "Change their role to Creator first."). Review S1: an answer that is no longer the
 // latest search (or a Load more for another search) is dropped.
+// F35: "Create reset link" (admins only; disabled on your own row and for a deleting account): a confirm step,
+// then the link ONCE in a read-only box with Copy and its expiry (India time); closing the dialog forgets it.
+// The Login section notes "A reset link is open, expires …" (I5 `resetLink`, never the link itself).
 
 type Page = { items: AdminUserResource[]; nextCursor: string | null };
 type Status = "" | "active" | "suspended" | "deleting";
@@ -221,7 +224,12 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [dialog, setDialog] = useState<"suspend" | "restore" | "role" | null>(null);
+  const [dialog, setDialog] = useState<"suspend" | "restore" | "role" | "reset" | null>(null);
+  /** F35: the link just created (shown once in the dialog; dropped when the dialog closes). */
+  const [resetLink, setResetLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+  const copyRef = useRef<HTMLButtonElement>(null);
+  const linkBoxRef = useRef<HTMLInputElement>(null);
   const [reason, setReason] = useState("");
   const [roleChoice, setRoleChoice] = useState<UserRole>("creator");
   const [dialogProblem, setDialogProblem] = useState<string | null>(null);
@@ -255,7 +263,12 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
     }
   }, [dialog]);
 
-  function openDialog(which: "suspend" | "restore" | "role", opener: HTMLButtonElement) {
+  // F35: once the link is there, focus moves to Copy (the dialog stays open, so its own autofocus doesn't run).
+  useEffect(() => {
+    if (resetLink) copyRef.current?.focus();
+  }, [resetLink]);
+
+  function openDialog(which: "suspend" | "restore" | "role" | "reset", opener: HTMLButtonElement) {
     openerRef.current = opener;
     setDialogProblem(null);
     setDialog(which);
@@ -267,6 +280,33 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
     setDialog(null);
     setReason("");
     setDialogProblem(null);
+    if (resetLink) {
+      // The link is never shown again; the panel now notes that a link is open.
+      setResetLink(null);
+      setCopied(null);
+      void load();
+    }
+  }
+
+  /** F35 I7: one new link (older ones stop working), shown once. */
+  async function createResetLink(): Promise<void> {
+    setBusy(true);
+    setDialogProblem(null);
+    const answer = await apiSend<{ url: string; expiresAt: string }>("POST", `/api/v1/admin/users/${userId}/password-reset-links`, {});
+    setBusy(false);
+    if (!answer.ok) return setDialogProblem(answer.message);
+    setCopied(null);
+    setResetLink(answer.json);
+  }
+
+  async function copyResetLink(url: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied("yes");
+    } catch {
+      linkBoxRef.current?.select();
+      setCopied("failed");
+    }
   }
 
   /** One change (I6 status or I16 role); on success the row and the panel show the new state. */
@@ -332,6 +372,11 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
         <p className="rounded-xl bg-surface-2/60 px-3.5 py-2.5 text-[13px] text-text" data-testid="user-login">
           Failed logins: {formatNumber(user.failedLoginCount)} · {lockedNow ? `Locked until ${istDateTime(user.lockedUntil!)}` : "Not locked"}
         </p>
+        {user.resetLink && (
+          <p className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-[13px] text-warning" data-testid="reset-link-open">
+            A reset link is open, expires {istDateTime(user.resetLink.expiresAt)}.
+          </p>
+        )}
       </div>
 
       <div className="h-px w-full bg-line" />
@@ -410,6 +455,32 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
                 </p>
               )
             )}
+          </div>
+        </>
+      )}
+
+      {viewerRole === "admin" && (
+        <>
+          <div className="h-px w-full bg-line" />
+          <div className="flex flex-col gap-2.5" data-testid="user-reset">
+            <span className={eyebrow}>Password</span>
+            <button
+              type="button"
+              onClick={(e) => openDialog("reset", e.currentTarget)}
+              disabled={isSelf || busy || user.status === "deleting"}
+              aria-describedby={isSelf || user.status === "deleting" ? "reset-note" : undefined}
+              data-testid="reset-open"
+              className={secondaryButton}
+            >
+              Create reset link
+            </button>
+            <p id="reset-note" className="px-2 text-center text-[13px] leading-relaxed text-muted">
+              {isSelf
+                ? "For your own account, use Settings → Change password."
+                : user.status === "deleting"
+                  ? "Not for an account that is being deleted. Restore it first."
+                  : "A one-time link to set a new password, valid for 1 hour. You share it yourself."}
+            </p>
           </div>
         </>
       )}
@@ -528,6 +599,80 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
             </button>
           </div>
         </div>
+      </AdminDialog>
+
+      <AdminDialog open={dialog === "reset"} onClose={closeDialog} labelledBy="reset-title" busy={busy} testId="reset-dialog">
+        {resetLink ? (
+          <div className="flex flex-col gap-5">
+            <h2 id="reset-title" className="font-display text-2xl font-bold tracking-tight break-words text-text">
+              Reset link for {user.name}
+            </h2>
+            <div className="flex flex-col gap-2">
+              <label htmlFor="reset-link-box" className="text-sm font-medium text-text">
+                Reset link
+              </label>
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <input
+                  id="reset-link-box"
+                  ref={linkBoxRef}
+                  readOnly
+                  value={resetLink.url}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className={cn(inputClass, "min-w-0 flex-1 font-mono text-[13px]")}
+                  data-testid="reset-link"
+                />
+                <button
+                  ref={copyRef}
+                  type="button"
+                  onClick={() => void copyResetLink(resetLink.url)}
+                  data-testid="reset-copy"
+                  className="min-h-11 cursor-pointer rounded-full bg-button px-5 py-2.5 text-sm font-bold text-on-amber shadow-glow transition hover:brightness-110"
+                >
+                  Copy
+                </button>
+              </div>
+              <p role="status" className="min-h-5 text-[13px] text-muted" data-testid="reset-copied">
+                {copied === "yes" ? "Copied." : copied === "failed" ? "Copy didn't work here: the link is selected, copy it yourself." : ""}
+              </p>
+            </div>
+            <ul className="flex list-disc flex-col gap-2 pl-5 text-sm leading-relaxed text-muted">
+              <li data-testid="reset-expires">Expires at {istDateTime(resetLink.expiresAt)}.</li>
+              <li>Share it only with this person. It&apos;s shown once.</li>
+            </ul>
+            <div className="flex justify-end">
+              <button type="button" onClick={closeDialog} className={cancelButton} data-testid="reset-done">
+                Done
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-5">
+            <h2 id="reset-title" className="font-display text-2xl font-bold tracking-tight break-words text-text">
+              Create a reset link for {user.name}?
+            </h2>
+            <ul className="flex list-disc flex-col gap-2 pl-5 text-sm leading-relaxed text-muted">
+              <li>A one-time link to set a new password, valid for 1 hour. You see it once and share it yourself.</li>
+              <li>Any older reset link for {user.email} stops working (also one sent by email).</li>
+              {user.status === "suspended" && <li>The account stays suspended: they can set a password but can&apos;t log in until you reactivate it.</li>}
+            </ul>
+            <DialogProblem text={dialogProblem} testId="reset-problem" />
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+              <button type="button" onClick={closeDialog} disabled={busy} className={cancelButton}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-autofocus
+                onClick={() => void createResetLink()}
+                disabled={busy}
+                data-testid="reset-confirm"
+                className="min-h-11 cursor-pointer rounded-full bg-button px-5 py-2.5 text-sm font-bold text-on-amber shadow-glow transition hover:brightness-110 disabled:opacity-50"
+              >
+                {busy ? "Creating…" : "Create link"}
+              </button>
+            </div>
+          </div>
+        )}
       </AdminDialog>
 
       <AdminDialog open={dialog === "role"} onClose={closeDialog} labelledBy="role-title" busy={busy} testId="role-dialog">
