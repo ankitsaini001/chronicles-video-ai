@@ -22,6 +22,7 @@ The live ByteReel website.
 - **Same region pair as F05:** Atlas region next to the Vercel function region (recommended Atlas Mumbai `ap-south-1` + Vercel `bom1`, DATABASE.md §2.1)
 - Paid-tier switches if needed
 - Submit Meta App Review
+- Password reset by email (built in F35): add the domain in Resend + its DNS records, set `RESEND_API_KEY` and `EMAIL_FROM` (e.g. `no-reply@<domain>`) in Vercel, one real test email (see F35 "When the domain exists")
 - Invite beta users
 - Replace the dummy contact email (`CONTACT_EMAIL` in `apps/web/lib/site.ts`, now `contact@example.com`) with the real one
 

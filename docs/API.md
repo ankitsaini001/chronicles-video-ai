@@ -77,8 +77,8 @@
 |---|---|
 | Method | **Email + password** via Better Auth (`emailAndPassword.enabled = true`), MongoDB adapter. No social login |
 | Who can sign up | Only emails on the **allow-list** (`allowlist` collection), checked in `databaseHooks.user.create.before` |
-| Email sending | **None.** No verification email (`requireEmailVerification = false`; the allow-list replaces it), no self-service "forgot password" |
-| Password reset | **Admin-issued one-time reset link**, valid **1 hour**, shown once to the admin, shared with the user directly (§3.5) |
+| Email sending | **Only password-reset emails** (F35, founder 2026-12-02, via **Resend**). No verification email (`requireEmailVerification = false`; the allow-list replaces it), no other email |
+| Password reset | **Self-service by email** (A7 "Forgot password?" → a one-time link, valid **1 hour**) and, as a backup, the **admin-issued one-time reset link** (I7, shown once to the admin, shared with the user directly). Both set the password with A6 (§3.5) |
 | Session cookie | `better-auth.session_token` (in production served over HTTPS as `__Secure-better-auth.session_token`); **httpOnly, Secure, SameSite=Lax, Path=/** |
 | Session lifetime | **30 days**, rolling: when a request arrives and the session is older than **1 day** since its last refresh (`updateAge`), `expiresAt` is pushed to now + 30 days |
 | Session check cache | Better Auth cookie cache **off** in V1 (every request reads the `session` collection), so revocation (password change, suspension, account deletion) is immediate |
@@ -87,7 +87,7 @@
 | Password rules | **8–128 characters**, any characters (Unicode allowed; no composition rules), hashed with **scrypt** by Better Auth, never logged or returned. "Confirm password" is checked by the form only (the API receives one `password`) |
 | Brute-force | Rate limits per IP and per email (§3.7); **10 consecutive failed logins → account locked for 15 minutes** |
 | Enumeration | Login failures always answer *"Email or password is incorrect"*; lockout and rate-limit answers use one message that doesn't reveal whether the email exists. **Conscious exception (private beta): sign-up (A1) does tell the caller whether an email is not invited (`NOT_ALLOWLISTED`) or already registered (`USER_ALREADY_EXISTS`)**, so invited people get clear messages ("request access" / "log in instead"). This leaks only allow-list/account membership, never a password, and is protected by the sign-up rate limit (5 / 15 min per IP, §3.7). **The A2 account lock falls under the same exception (F09 review):** the lock lives on `user`, so an email without an account never locks; someone spreading attempts over several 15-minute windows sees `429` on the 11th attempt for a registered email but keeps getting `401` for an unknown one. Accepted for the private beta because sign-up already reveals registered emails more cheaply. Revisit when sign-up opens to the public: then the lock moves to a counter keyed by the hashed email (unknown emails lock too) and the A1 exception is removed |
-| Exposed auth endpoints | **Only the 6 endpoints A1–A6** (§3.2) are reachable under `/api/auth/*`. Every other Better Auth default endpoint is **disabled** (Better Auth `disabledPaths`) **and** blocked by our route handler, which forwards only an allow-list of these 6 method + path pairs and answers `404` to anything else. Blocked examples: `update-user`, `delete-user`, `list-sessions`, `revoke-session(s)`, `revoke-other-sessions`, `change-email`, `request-password-reset` / `forget-password`, `send-verification-email`, `verify-email`, `link-social`, `list-accounts`, `unlink-account`. Our own `/api/v1` endpoints cover those needs (B2 profile/defaults, B3 delete account, I7 admin reset link) |
+| Exposed auth endpoints | **Only the 7 endpoints A1–A7** (§3.2) are reachable under `/api/auth/*`. Every other Better Auth default endpoint is **disabled** (Better Auth `disabledPaths`) **and** blocked by our route handler, which allows only these 7 method + path pairs and answers `404` to anything else. **F35: A6 `reset-password` and A7 `request-password-reset` are answered by our route handler itself and never handed to Better Auth; Better Auth's own `/reset-password`, `/request-password-reset` (and the `GET /reset-password/:token` redirect) stay disabled**, so their token format, redirect URLs and missing status checks can never be reached. Blocked examples: `update-user`, `delete-user`, `list-sessions`, `revoke-session(s)`, `revoke-other-sessions`, `change-email`, `forget-password`, `GET /reset-password/:token`, `send-verification-email`, `verify-email`, `link-social`, `list-accounts`, `unlink-account`. Our own `/api/v1` endpoints cover those needs (B2 profile/defaults, B3 delete account, I7 admin reset link) |
 | Server-owned user fields | Every Better Auth `user.additionalFields` entry is declared with **`input: false`**: `role`, `status`, `failedLoginCount`, `lockedUntil`, `lastLoginAt`, and also `timezone`, `defaultLanguage`, `defaultVoiceGender` (defaults set by the server at sign-up, changed only through B2). A caller can therefore never set them through sign-up or any auth endpoint; a sign-up body that includes any of them is rejected with `400`, and the user is always created as `role: creator`, `status: active` |
 
 ### 3.2 Auth endpoints at a glance
@@ -99,7 +99,8 @@
 | A3 | `POST /api/auth/sign-out` | Log out (this session) | session |
 | A4 | `GET /api/auth/get-session` | Current session + user (used by the UI shell) | session (anonymous gets `null`) |
 | A5 | `POST /api/auth/change-password` | Change password; revokes other sessions | session |
-| A6 | `POST /api/auth/reset-password` | Set a new password with an admin-issued token | anonymous (token) |
+| A6 | `POST /api/auth/reset-password` | Set a new password with a reset link's token (from the email or an admin) | anonymous (token) |
+| A7 | `POST /api/auth/request-password-reset` | Forgot password: email a one-time reset link (F35) | anonymous |
 | B1 | `GET /api/v1/me` | Current user profile, defaults, usage and alerts | creator |
 | I7 | `POST /api/v1/admin/users/{userId}/password-reset-links` | Admin creates a one-time reset link | admin |
 
@@ -112,15 +113,17 @@
 | `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` | 400 | Password outside 8–128 | "Use 8 to 128 characters." |
 | `INVALID_EMAIL` | 400 | Malformed email | "Enter a valid email address." |
 | `INVALID_EMAIL_OR_PASSWORD` | 401 | Wrong email or password (or unknown email) | **"Email or password is incorrect"** |
-| `TOO_MANY_ATTEMPTS` | 429 | IP/email rate limit hit **or** account locked; `Retry-After` header set | "Too many attempts. Please wait 15 minutes and try again." |
+| `TOO_MANY_ATTEMPTS` | 429 | IP/email rate limit hit **or** account locked; `Retry-After` header set | "Too many attempts. Please wait 15 minutes and try again." (A7, F35: "Too many reset requests. Please wait an hour and try again.") |
 | `ACCOUNT_SUSPENDED` | 403 | Correct password but `status` is `suspended` (checked after the password, in Better Auth's `databaseHooks.session.create.before`, so no session is ever created for a non-active user) | F34: "Your account is suspended. Contact us at <contact email>." (`SITE.contactEmail`; the form shows it without an extra Contact us link) |
 | `ACCOUNT_CLOSED` | 403 | F33: correct password but `status` is `deleting` (the account was deleted, B3, and is within its 30 days); same hook, no session | "This account was closed. To restore it within 30 days, contact the ByteReel team." (the form adds a Contact us link) |
 | `INVALID_PASSWORD` | 400 | Change password: current password wrong | "Your current password is incorrect." |
-| `INVALID_TOKEN` | 400 | Reset token unknown, used or expired | "This reset link is invalid or has expired. Ask the ByteReel team for a new one." |
+| `INVALID_TOKEN` | 400 | Reset token unknown, used or expired, or the account can't reset any more (`deleting`) | "This reset link is invalid or has expired." (the page offers "Send a new link") |
+| `EMAIL_NOT_CONFIGURED` | 503 | A7 while password reset by email isn't switched on (no `RESEND_API_KEY`, no local outbox). Doesn't depend on the email typed | "Password reset by email isn't switched on yet. Contact us at <contact email>." |
+| `RESET_EMAIL_DAILY_LIMIT` | 429 | A7 when the app-wide daily limit of reset emails is reached (`Retry-After` = seconds to midnight IST) | "Too many reset emails today. Try again tomorrow or contact us at <contact email>." |
 | `FORBIDDEN_ORIGIN` | 403 | Origin check failed (§3.6) | "Please reload the page and try again." |
 | `INVALID_INPUT` | 400 | Body isn't JSON, or a sign-up body has a field other than `name`, `email`, `password` (e.g. `role`, `status`, `image`, `callbackURL`, `rememberMe`), or the name is empty / over 80 characters, or a sign-in body has a field other than `email`, `password`, `rememberMe` (boolean), or its password is empty / over 128 characters | "Something in the form isn't right. Please check it and try again." |
 | `PAYLOAD_TOO_LARGE` | 413 | Body over 64 KB | same as `INVALID_INPUT` |
-| `NOT_FOUND` | 404 | Any `/api/auth/*` method + path that isn't one of A1–A6 (lockdown, §3.1) | — |
+| `NOT_FOUND` | 404 | Any `/api/auth/*` method + path that isn't one of A1–A7 (lockdown, §3.1) | — |
 | `UNAUTHORIZED` | 401 | No/expired session on A5 (A3 sign-out answers `200` even without a session, F09) | redirect to `/login` |
 
 ### 3.3 Sign-up and login flows
@@ -132,7 +135,7 @@ Sign-up  /signup form (name, email, password, confirm)
       ok: user {role: creator, status: active, timezone: Asia/Kolkata, defaults}, account {providerId: credential, password hash}
           allowlist.signedUpUserId set; session created; Set-Cookie → UI goes to /dashboard
 
-Login    /login form (email, password)  ["Forgot your password? Contact the ByteReel team."]
+Login    /login form (email, password)  ["Forgot your password?" → /forgot-password (F35)]
   → POST /api/auth/sign-in/email
       rate limit (IP, email) → lockout check → password check → status check
       fail: failedLoginCount += 1 (10th failure sets lockedUntil = now + 15 min) → 401 generic message
@@ -149,7 +152,7 @@ Logout   user menu → POST /api/auth/sign-out → session row deleted, cookie c
 | Body | `name` string 1–80 (required) · `email` string, valid email, ≤ 254, lowercased (required) · `password` string 8–128 (required). `callbackURL`, `image`, `rememberMe` and the server-owned fields (`role`, `status`, …, §3.1) are **not accepted** |
 | Success | `200` `{ token, user }` + `Set-Cookie` (session). `user` = Better Auth user incl. our additional fields |
 | Errors | `NOT_ALLOWLISTED` 403 · `USER_ALREADY_EXISTS` 422 · `PASSWORD_TOO_SHORT`/`PASSWORD_TOO_LONG`/`INVALID_EMAIL`/`INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `TOO_MANY_ATTEMPTS` 429 · `FORBIDDEN_ORIGIN` 403 |
-| Order of checks (F08) | 404 if not A1–A6 → Origin → JSON content type → rate limit → body check → Better Auth (allow-list hook). Our route handler (`apps/web/lib/auth/handler.ts`) runs everything before Better Auth and passes it only the cleaned `name` (trimmed), `email` (trimmed, lowercased) and `password`. Better Auth's own duplicate-email code (`USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`) is renamed to `USER_ALREADY_EXISTS` |
+| Order of checks (F08) | 404 if not A1–A7 → Origin → JSON content type → rate limit → body check → Better Auth (allow-list hook). Our route handler (`apps/web/lib/auth/handler.ts`) runs everything before Better Auth and passes it only the cleaned `name` (trimmed), `email` (trimmed, lowercased) and `password`. Better Auth's own duplicate-email code (`USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`) is renamed to `USER_ALREADY_EXISTS` |
 
 ```http
 POST /api/auth/sign-up/email
@@ -192,7 +195,7 @@ Error (email not on the allow-list):
 | Body | `email` string (required) · `password` string 1–128 (required) · `rememberMe` boolean (optional; accepted but dropped before Better Auth, sessions are always 30 days). Anything else (`callbackURL`, `role`, …) → `400 INVALID_INPUT` |
 | Success | `200` `{ redirect: false, token, user }` + `Set-Cookie`. Sets `failedLoginCount = 0`, `lockedUntil = null`, `lastLoginAt = now` |
 | Errors | `INVALID_EMAIL_OR_PASSWORD` 401 · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`: seconds left in the window, or on the lock) · `ACCOUNT_SUSPENDED` 403 · `FORBIDDEN_ORIGIN` 403 · `INVALID_EMAIL` / `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 |
-| Order of checks (F09) | 404 if not A1–A6 → Origin → JSON content type → IP limit → body (≤ 64 KB, strict) → email limit → account lock → Better Auth (password, then status). All in `apps/web/lib/auth/handler.ts` except the status check (`create-auth.ts`, session hook). Better Auth's 401 is answered with our message and counted on the account (`recordFailedLogin`, one atomic update; an unknown email stores nothing) |
+| Order of checks (F09) | 404 if not A1–A7 → Origin → JSON content type → IP limit → body (≤ 64 KB, strict) → email limit → account lock → Better Auth (password, then status). All in `apps/web/lib/auth/handler.ts` except the status check (`create-auth.ts`, session hook). Better Auth's 401 is answered with our message and counted on the account (`recordFailedLogin`, one atomic update; an unknown email stores nothing) |
 
 ```http
 POST /api/auth/sign-in/email
@@ -271,35 +274,69 @@ The UI shell uses A4 for "am I logged in?" and **`GET /api/v1/me` (B1)** for eve
 
 `GET /api/v1/me` (B1) returns the profile and everything the header needs; `PATCH /api/v1/me` (B2) changes defaults. See §14.2.
 
-### 3.5 Admin-issued one-time reset link (no email in V1)
+### 3.5 Password reset: by email (self-service) or an admin's link (F35)
+
+Founder decisions 2026-12-02: self-service reset by email through **Resend** (reverses "no email in V1" for password resets only); "Forgot your password?" is always shown; the admin's link stays as a backup (email in spam, a typo in the address), admins only.
 
 ```
-1. User: "I forgot my password" → contacts the ByteReel team (WhatsApp/phone, outside the app).
-2. Admin: /admin → Users → user → "Create reset link"
-      → POST /api/v1/admin/users/{userId}/password-reset-links          (I7, admin)
-      server: token = 32 random bytes (base64url); verification row
-              { identifier: "reset-password:<token>", value: userId, expiresAt: now + 1 h }
-              any older unused reset rows for this user are deleted (only one live link)
-              audit log "user.password_reset_link_created" (token NOT logged)
-      → 201 { url: "https://bytereel.app/reset-password?token=<token>", expiresAt }   ← shown ONCE
-3. Admin shares the URL with the user directly.
-4. User opens /reset-password?token=… → form: new password + confirm
-      → POST /api/auth/reset-password { token, newPassword }             (A6)
-      server: verification row found & not expired → account.password = scrypt(newPassword)
-              verification row deleted (one-time) → ALL sessions of the user deleted
-              failedLoginCount = 0, lockedUntil = null; audit log "user.password_reset"
-      → 200 { status: true } → UI shows "Password updated" → /login
-5. A second use of the same link → 400 INVALID_TOKEN. After 1 hour → 400 INVALID_TOKEN.
+A. By email (self-service)
+1. /login → "Forgot your password?" → /forgot-password → email → "Send reset link"
+      → POST /api/auth/request-password-reset { email }                      (A7, anonymous)
+      checks: Origin → JSON → email switched on (else 503 EMAIL_NOT_CONFIGURED) → 10 / h per IP → body { email }
+              → 3 / h per email (known or not, hashed key) → app-wide daily cap (50 sent emails per IST day,
+              else 429 RESET_EMAIL_DAILY_LIMIT)
+      → ALWAYS 200 { status: true }   (the same answer for every email: no account enumeration)
+      AFTER the answer (Next after(), so the timing doesn't tell either):
+              only an `active` or `suspended` account gets an email (unknown email / `deleting`: nothing)
+              one of today's places taken (atomic, only below the cap)
+              token = 32 random bytes (base64url); verification row
+              { identifier: "reset-password:<token>", value: userId, expiresAt: now + 1 h, via: "email" }
+              (older reset rows of the user deleted in the same transaction: one live link)
+              Resend sends "Reset your <product> password" with <app>/reset-password?token=<token>
+              sent → audit "user.password_reset_email_sent" (no address, no token)
+              not sent → the row removed, the place given back (only sent emails count), logged without
+              the address or the link
+2. The page says "Check your inbox. If an account exists for <email>, we've sent a link. It works once,
+   for 1 hour. Check your spam folder too."
+
+B. By an admin (backup)
+1. Admin: /admin → Users → user → "Create reset link"
+      → POST /api/v1/admin/users/{userId}/password-reset-links                (I7, admin only)
+      server: not yourself (409 self), not `deleting` (409 deleting); one transaction: older reset rows of
+              the user deleted (also an emailed one), new row { …, via: "admin" }, audit
+              "user.password_reset_link_created" (no token)
+      → 201 { url: "<app>/reset-password?token=<token>", expiresAt }   ← shown ONCE
+2. Admin shares the URL with the user directly. The user panel then notes "A reset link is open, expires …"
+   (I5 `resetLink`, never the link).
+
+C. Setting the password (both)
+1. User opens /reset-password?token=… → the page checks the link (read only; opening it never uses it up)
+      unknown / used / expired → "This reset link is invalid or has expired." + "Send a new link"
+      else form: new password + confirm (show/hide, 8 to 128 characters)
+      → POST /api/auth/reset-password { token, newPassword }                  (A6, anonymous)
+      checks: Origin → JSON → 5 / 15 min per IP → body → password hashed (Better Auth's scrypt)
+      ONE transaction: row deleted (one-time; an expired one too) → account must be active/suspended →
+              account.password = hash → ALL sessions of the user deleted → failedLoginCount = 0,
+              lockedUntil = null → audit "user.password_reset" { via: "email" | "admin" }
+      → 200 { status: true } → "Password updated. You're logged out on all your devices." → Log in
+2. A second use, an expired link, or a `deleting` account → 400 INVALID_TOKEN.
+3. A `suspended` account can set a password but still can't log in (ACCOUNT_SUSPENDED) until reactivated.
+   Closing an account (B3) also deletes its open reset link.
 ```
+
+**Token hygiene:** the token is only in the verification row, the email and the admin's one-time answer: never in a log, the audit log or I5. The reset page sends no `Referer` (`<meta name="referrer" content="no-referrer">`, and the form's request uses `referrerPolicy: no-referrer`), loads nothing from other sites and is not indexed. The token stays in the address (`?token=`), so the hosting's request log can see it; it works only once and only for 1 hour.
+
+**Email settings** (server, `apps/web/lib/email/config.ts`): `RESEND_API_KEY` + `EMAIL_FROM` → Resend (a plain `fetch` to `https://api.resend.com/emails`, no library; `EMAIL_FROM=onboarding@resend.dev` works before the domain exists, but Resend's test sender delivers only to the Resend account owner's own address); `EMAIL_OUTBOX_DIR` (a folder inside the project, e.g. `runs/email-outbox`) → each email is written as `.txt` + `.html` files instead, nothing sent: for your own computer only, refused in production (`next start`, Vercel) except the automated test server (`E2E_FAKE_EMAIL=1`, `bytereel_test`, `localhost:3230–3239`); neither → "not switched on". On `bytereel_test` the real Resend is never used.
 
 #### A6. `POST /api/auth/reset-password` — Set a new password with a reset token
 | | |
 |---|---|
 | Auth | anonymous; the token is the credential · Origin check |
-| Rate limit | 5 / 15 min per IP |
-| Body | `token` string 20–128 (required) · `newPassword` string 8–128 (required) |
-| Success | `200` `{ "status": true }`; all sessions of that user revoked; the user logs in again |
-| Errors | `INVALID_TOKEN` 400 · `PASSWORD_TOO_SHORT`/`PASSWORD_TOO_LONG` 400 · `TOO_MANY_ATTEMPTS` 429 · `FORBIDDEN_ORIGIN` 403 |
+| Rate limit | 5 / 15 min per IP (`reset-password-ip`, F35) |
+| Body | `token` string, exactly 43 characters of base64url (anything else → `400 INVALID_TOKEN` without a lookup) (required) · `newPassword` string 8–128 (required). Any other field → `400 INVALID_INPUT` |
+| Success | `200` `{ "status": true }`; the link is used up, all sessions of that user deleted, the login lock cleared; the user logs in again |
+| Errors | `INVALID_TOKEN` 400 · `PASSWORD_TOO_SHORT`/`PASSWORD_TOO_LONG` 400 · `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`) · `FORBIDDEN_ORIGIN` 403 |
+| As built (F35) | Answered by our route handler (`apps/web/lib/auth/handler.ts`), never by Better Auth: 404 if not A1–A7 → Origin → JSON → IP limit → strict body → Better Auth's own password hasher (`(await auth.$context).password.hash`) → `resetPasswordWithToken` (`packages/db/src/password-reset.ts`), the one transaction of §3.5 C |
 
 ```json
 { "token": "x7Qp2sVb9LmN4cRt8wYz1aBcDeFgHiJk3LmNoPqRsTu", "newPassword": "Monsoon-Maths-Notes-77" }
@@ -308,7 +345,28 @@ The UI shell uses A4 for "am I logged in?" and **`GET /api/v1/me` (B1)** for eve
 { "status": true }
 ```
 ```json
-{ "code": "INVALID_TOKEN", "message": "This reset link is invalid or has expired. Ask the ByteReel team for a new one." }
+{ "code": "INVALID_TOKEN", "message": "This reset link is invalid or has expired." }
+```
+
+#### A7. `POST /api/auth/request-password-reset` — Forgot password: email a reset link (F35)
+| | |
+|---|---|
+| Auth | anonymous · Origin check |
+| Rate limit | 10 / hour per IP (`reset-email-ip`) and 3 / hour per lowercased email (`reset-email-email`, the key is a hash; counted for unknown emails too) · app-wide **50 sent reset emails per IST day** (`PASSWORD_RESET.emailsPerDay`) |
+| Body | `email` string, valid, ≤ 254 (lowercased by the server) (required). Any other field (e.g. Better Auth's `redirectTo`) → `400 INVALID_INPUT` |
+| Success | `200` `{ "status": true }`, **the same for every valid email** (with an account, without one, `deleting`). The lookup and the email happen after the answer (§3.5 A) |
+| Errors | `EMAIL_NOT_CONFIGURED` 503 · `RESET_EMAIL_DAILY_LIMIT` 429 (+ `Retry-After` to midnight IST) · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`) · `INVALID_EMAIL` / `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `FORBIDDEN_ORIGIN` 403 |
+| Order of checks | 404 if not A1–A7 → Origin → JSON → switched on → IP limit → strict body → email limit → today's sent count below the cap → 200 + `after()` |
+| As built (F35) | Our own path under `/api/auth` (not `/api/v1`), answered by our route handler, never by Better Auth (its `request-password-reset` stays disabled): the same lockdown, Origin and JSON checks and the same `{ code, message }` error shape as the other anonymous auth forms. The cap is checked (read only) before the answer and taken atomically (only below 50) before sending; a failed send gives the place back. Not-switched-on and the daily cap may be revealed: they don't depend on the email |
+
+```json
+{ "email": "ananya.iyer@example.in" }
+```
+```json
+{ "status": true }
+```
+```json
+{ "code": "RESET_EMAIL_DAILY_LIMIT", "message": "Too many reset emails today. Try again tomorrow or contact us at hello@example.in." }
 ```
 
 ### 3.6 CSRF / Origin rule
@@ -333,10 +391,13 @@ The UI shell uses A4 for "am I logged in?" and **`GET /api/v1/me` (B1)** for eve
 | A2 sign-in | 5 / 15 min | IP **and** lowercased email (both checked) | same |
 | A2 lockout | 10 consecutive failures → `lockedUntil = now + 15 min` (F09: every 10th failure in a row, i.e. 10, 20, …; the count resets only on a successful login) | user | same `429 TOO_MANY_ATTEMPTS` (same message as the rate limit, so it doesn't reveal that the email exists) |
 | A5 change password | 5 / 15 min | user | same |
-| A6 reset password | 5 / 15 min | IP | same |
+| A6 reset password | 5 / 15 min | IP | same (F35: `reset-password-ip`) |
+| A7 request a reset email (F35) | 10 / hour | IP | `429 TOO_MANY_ATTEMPTS` "Too many reset requests. Please wait an hour and try again." + `Retry-After` |
+| A7 request a reset email (F35) | 3 / hour | lowercased email (hashed; known or not) | same |
+| A7 daily cap (F35) | **50 sent emails per IST day, app-wide** (`PASSWORD_RESET.emailsPerDay`; Resend's free plan allows 100 a day) | the app (`reset-email-day:app:<YYYY-MM-DD>`) | `429 RESET_EMAIL_DAILY_LIMIT` "Too many reset emails today. Try again tomorrow or contact us at <contact email>." + `Retry-After` to midnight IST. Only emails really sent count |
 | A4 get-session | 120 / min | IP | same |
 
-Counters live in the `rateLimits` collection (fixed windows, TTL-expired). `failedLoginCount` / `lockedUntil` live on `user`. **IP** = the address Vercel writes in `X-Forwarded-For`; outside Vercel that header can be faked, so all requests share one counter (DATABASE.md §4.6). F08 enforces the A1 limit, F09 the A2 limits, the lockout and the A4 limit; F33 the A5 limit (`change-password-user`, keyed by the user id); the A6 limit comes with F35 (reset link). Off Vercel, everyone shares one IP counter, so on your computer 5 log-in attempts per 15 minutes is the total for all users.
+Counters live in the `rateLimits` collection (fixed windows, TTL-expired). `failedLoginCount` / `lockedUntil` live on `user`. **IP** = the address Vercel writes in `X-Forwarded-For`; outside Vercel that header can be faked, so all requests share one counter (DATABASE.md §4.6). F08 enforces the A1 limit, F09 the A2 limits, the lockout and the A4 limit; F33 the A5 limit (`change-password-user`, keyed by the user id); F35 the A6 limit (`reset-password-ip`), the A7 limits (`reset-email-ip`, `reset-email-email`) and the daily cap. Off Vercel, everyone shares one IP counter, so on your computer 5 log-in attempts per 15 minutes is the total for all users.
 
 **Known trade-offs (accepted for the invite-only beta, F09 review):**
 - The lock is stored on `user`, so it can tell a registered email from an unknown one across windows (see §3.1 Enumeration, same exception as A1). When sign-up opens to the public, the lock moves to a counter keyed by the hashed email.
@@ -682,7 +743,7 @@ Global ElevenLabs characters/month (90% of the plan), Gemini requests/day, Sandb
 
 | Endpoints | Limit |
 |---|---|
-| Auth (A1, A2, A5, A6) | see §3.7 |
+| Auth (A1, A2, A5, A6, A7) | see §3.7 |
 | Polling reads (C6, E1, H4) | 120 / min (one shared counter per user; F15) |
 | Other reads (`GET`) | 300 / min (one shared counter per user for all of these reads; F11) |
 | C7 brainstorm, H1 caption suggestions | 10 / hour each (C7 also 30 / day, §10.1; H1 as built in F29: `caption-suggestions`, plus the project's 20 AI requests) |
@@ -837,7 +898,8 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | A3 | POST | `/api/auth/sign-out` | Log out | session | 200 | | |
 | A4 | GET | `/api/auth/get-session` | Current session | session/anon | 200 | | |
 | A5 | POST | `/api/auth/change-password` | Change password | session | 200 | | |
-| A6 | POST | `/api/auth/reset-password` | Set password with reset token | anon | 200 | | |
+| A6 | POST | `/api/auth/reset-password` | Set password with reset token (F35: answered by our handler) | anon | 200 | | |
+| A7 | POST | `/api/auth/request-password-reset` | Forgot password: email a reset link (F35) | anon | 200 | | |
 | B1 | GET | `/api/v1/me` | Current user, usage, alerts | creator | 200 | | |
 | B2 | PATCH | `/api/v1/me` | Update name/defaults (F33: no timezone) | creator | 200 | | |
 | B3 | DELETE | `/api/v1/me` | Delete account (async cascade) | creator | 202 | ✓ | |
@@ -883,7 +945,7 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 | I4 | GET | `/api/v1/admin/users` | List users | staff | 200 | | |
 | I5 | GET | `/api/v1/admin/users/{userId}` | User detail + usage | staff | 200 | | |
 | I6 | PATCH | `/api/v1/admin/users/{userId}` | Suspend / reactivate / restore (creator accounts only) | staff | 200 | | |
-| I7 | POST | `/api/v1/admin/users/{userId}/password-reset-links` | One-time reset link | admin | 201 | | |
+| I7 | POST | `/api/v1/admin/users/{userId}/password-reset-links` | One-time reset link (F35: admins only, not yourself) | admin | 201 | | |
 | I8 | GET | `/api/v1/admin/jobs` | Jobs (failed/stuck filters) | admin | 200 | | |
 | I9 | POST | `/api/v1/admin/jobs/{jobId}/retry` | Retry any user's job | admin | 202 | ✓ | |
 | I10 | GET | `/api/v1/admin/usage` | Spend, ceilings, metrics | admin | 200 | | |
@@ -908,8 +970,9 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 |---|---|---|
 | `/` landing | A4 | links to `/signup`, `/login` |
 | `/signup` | — | A1 (on `NOT_ALLOWLISTED` → `/access-pending`) |
-| `/login` | — | A2 |
-| `/reset-password?token=…` | — | A6 |
+| `/login` | — | A2; "Forgot your password?" → `/forgot-password` (F35) |
+| `/forgot-password` (F35) | — (the server knows whether email is switched on) | A7 |
+| `/reset-password?token=…` | the link checked on the server (read only, F35) | A6 |
 | `/access-pending` | — | none (mailto / external form) |
 | App shell (every signed-in page) | A4, B1 | A3 logout, B5/B6 notifications bell (F32: no toasts in V1), reconnect banner → G2 `returnTo=page:<path>` |
 | `/dashboard` | C1 (`tab`), B1 | C5 archive, C4 rename, "+ New video" → `/projects/new`. **As built (F21):** the page reads C1's first page and B1 on the server (same functions); "Load more" calls C1. With no project in My videos (none, or all archived) it shows the first-visit page (How it works, today / this month / Instagram cards from B1, "Create your first video") instead of the tabs |
@@ -929,7 +992,7 @@ Auth: **anon** = anonymous · **session** = any signed-in user (Better Auth) · 
 Common to all `/api/v1` endpoints unless stated: errors `401 UNAUTHENTICATED`, `403 FORBIDDEN` (Origin, mutations), `429 RATE_LIMITED`, `500 INTERNAL`; mutations also `503 MAINTENANCE` and `413 PAYLOAD_TOO_LARGE`. Each section lists the **additional** errors. Example ids: user `67330c1a9f1e4b2a7c0d1e01`, project `67330d5e9f1e4b2a7c0d2a10`.
 
 ### 14.1 Auth (Better Auth)
-A1–A6 are specified in §3 with examples.
+A1–A7 are specified in §3 with examples.
 
 ### 14.2 Account, settings, voices, notifications
 
@@ -2044,6 +2107,7 @@ Success `200` → `{ items: AdminUser[], nextCursor }`, `AdminUser = { id, name,
 
 #### I5. `GET /api/v1/admin/users/{userId}` — User detail
 Success `200` → `AdminUser & { usage: { videosToday, projectsToday, voiceCharactersThisMonth } (Usage), recentJobs: AdminJob[] (last 10), failedLoginCount }`. Errors: `404`.
+**F35 (additive):** `resetLink: { expiresAt } | null`: an open (unexpired) password-reset link of this user, from the email (A7) or an admin (I7). Only its expiry, **never the link or the token**. The panel shows "A reset link is open, expires <time IST>".
 ```json
 { "id": "67330c1a9f1e4b2a7c0d1e01", "name": "Ananya Iyer", "email": "ananya.iyer@example.in", "role": "creator", "status": "active", "createdAt": "2026-11-12T04:30:00.000Z", "lastLoginAt": "2026-11-12T04:30:00.000Z", "lockedUntil": null, "projectCount": 3, "videosThisMonth": 2, "estCostInrThisMonth": 41.5, "instagramUsername": "physics.with.ananya", "failedLoginCount": 0, "usage": { "videosToday": { "used": 1, "limit": 3, "resetsAt": "2026-11-12T18:30:00.000Z" }, "projectsToday": { "used": 2, "limit": 5, "resetsAt": "2026-11-12T18:30:00.000Z" }, "voiceCharactersThisMonth": { "used": 1180, "limit": 3000, "resetsAt": "2026-11-30T18:30:00.000Z" } }, "recentJobs": [] }
 ```
@@ -2062,13 +2126,15 @@ Success `200` → `AdminUser`. Errors: `400 INVALID_INPUT` · `404` · `409 INVA
 ```
 
 #### I7. `POST /api/v1/admin/users/{userId}/password-reset-links` — Create a one-time reset link
-Flow in §3.5. Body: `{}`. Only for `active`/`suspended` users (suspended users can reset but still can't log in until reactivated). Any previous unused link for the user is invalidated.
-Success `201` → `{ url, expiresAt }` (**shown once**; the token is stored only in `verification` and never returned again or logged). Errors: `404` · `409 INVALID_STATE` (`deleting`).
+Flow in §3.5 B. **Admins only** (`access: "admin"`; a manager or a creator → `403 FORBIDDEN` `admin_only`, a manager with "Only an admin can do this."); the shared admin counter (120 / min). Body: `{}` (any field → `400 INVALID_INPUT`). Only for `active`/`suspended` users (suspended users can reset but still can't log in until reactivated); admin and manager accounts too (they may forget theirs). Any previous unused link for the user (also an emailed one) is deleted in the same transaction (one live link).
+Success `201` → `{ url, expiresAt }` (**shown once**; the token is stored only in `verification` and never returned again or logged). `url` = the app's own address (`BETTER_AUTH_URL`) + `/reset-password?token=<token>`; `expiresAt` = now + 1 hour. Audit `user.password_reset_link_created` (`actorId` = the admin, no token).
+Errors: `404` (missing user or a bad id) · `409 INVALID_STATE` (`deleting`: "This account is being deleted. Restore it first."; `self`: "Use Settings → Change password."; `changed`) · `400 INVALID_INPUT` · `403 FORBIDDEN` (`admin_only`, `origin_mismatch`).
+**As built (F35):** `apps/web/app/api/v1/admin/users/[userId]/password-reset-links/route.ts` + `createAdminResetLink` (`packages/db/src/password-reset.ts`). The Users panel's "Create reset link" (admins only, disabled on your own row and for a deleting account): a confirm step, then the link in a read-only box with Copy and "Expires at <time IST>"; closing the dialog forgets it.
 ```json
 { "url": "https://bytereel.app/reset-password?token=x7Qp2sVb9LmN4cRt8wYz1aBcDeFgHiJk3LmNoPqRsTu", "expiresAt": "2026-11-12T08:00:00.000Z" }
 ```
 ```json
-{ "error": { "code": "NOT_FOUND", "message": "User not found.", "requestId": "req_01JCXM6A5B6C" } }
+{ "error": { "code": "INVALID_STATE", "message": "Use Settings → Change password.", "details": { "reason": "self" }, "requestId": "req_01JCXM6A5B6C" } }
 ```
 
 #### I8. `GET /api/v1/admin/jobs` — Jobs

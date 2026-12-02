@@ -9,8 +9,9 @@ info:
 
     - All application endpoints are REST JSON route handlers under `/api/v1` (PRD decisions log #22).
     - Better Auth is mounted at `/api/auth/*`; its errors use Better Auth's own body `{ code, message }`.
-      Only the 6 auth operations listed here are exposed; every other Better Auth default endpoint
-      (update-user, delete-user, list/revoke sessions, change-email, request/forget password, …) is disabled
+      Only the 7 auth operations listed here are exposed (F35: A6 reset-password and A7 request-password-reset
+      are answered by our own route handler, never by Better Auth); every other Better Auth default endpoint
+      (update-user, delete-user, list/revoke sessions, change-email, Better Auth's own request/forget password, …) is disabled
       and answers 404. Server-owned user fields (role, status, failedLoginCount, lockedUntil, lastLoginAt,
       timezone and defaults) are declared `input: false`, so no auth request can set them.
       All `/api/v1` errors use the envelope `{ error: { code, message, details?, requestId } }`.
@@ -258,8 +259,13 @@ paths:
   /api/auth/reset-password:
     post:
       operationId: resetPassword
-      summary: Set a new password with an admin-issued reset token
-      description: A6. One-time token from an admin-issued link (valid 1 h). On success the token is deleted and all sessions of the user are revoked. Rate limit 5 / 15 min per IP. Origin check.
+      summary: Set a new password with a reset token (from the email or an admin)
+      description: >-
+        A6 (F35: answered by our route handler, never by Better Auth). One-time token from a reset link (valid 1 h),
+        emailed (A7) or created by an admin (I7). ONE transaction - the link is deleted, the account must be active or
+        suspended (a deleting account's link never works), the password is set, ALL sessions of the user are deleted,
+        the login lock is cleared, audit user.password_reset { via email | admin }. Rate limit 5 / 15 min per IP.
+        Origin check. A suspended account can set a password but still can't log in until reactivated.
       tags: [Auth]
       security: []
       requestBody:
@@ -271,7 +277,7 @@ paths:
             example: { token: x7Qp2sVb9LmN4cRt8wYz1aBcDeFgHiJk3LmNoPqRsTu, newPassword: Monsoon-Maths-Notes-77 }
       responses:
         '200':
-          description: Password updated.
+          description: Password updated; every session of the user is gone.
           content:
             application/json:
               schema:
@@ -282,16 +288,85 @@ paths:
                     type: boolean
               example: { status: true }
         '400':
-          description: INVALID_TOKEN, PASSWORD_TOO_SHORT or PASSWORD_TOO_LONG.
+          description: INVALID_TOKEN (unknown, used or expired link; a token that isn't 43 characters of base64url), PASSWORD_TOO_SHORT, PASSWORD_TOO_LONG or INVALID_INPUT.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/BetterAuthError'
-              example: { code: INVALID_TOKEN, message: This reset link is invalid or has expired. Ask the ByteReel team for a new one. }
+              example: { code: INVALID_TOKEN, message: This reset link is invalid or has expired. }
         '403':
           $ref: '#/components/responses/BetterAuthForbiddenOrigin'
+        '413':
+          description: PAYLOAD_TOO_LARGE (body over 64 KB).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetterAuthError'
         '429':
           $ref: '#/components/responses/BetterAuthTooMany'
+  /api/auth/request-password-reset:
+    post:
+      operationId: requestPasswordReset
+      summary: Forgot password - email a one-time reset link
+      description: >-
+        A7 (F35; answered by our route handler, never by Better Auth). ALWAYS answers 200 { status: true } for a valid
+        email, whether or not it has an account; the lookup and the email (Resend) happen after the answer. Only active
+        or suspended accounts get an email; a new link deletes the user's older ones. Limits - 10 / hour per IP,
+        3 / hour per email (hashed key, unknown emails too), and 50 sent reset emails per IST day for the whole app
+        (429 RESET_EMAIL_DAILY_LIMIT). 503 EMAIL_NOT_CONFIGURED while reset by email isn't switched on. Origin check.
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestPasswordResetRequest'
+            example: { email: ananya.iyer@example.in }
+      responses:
+        '200':
+          description: The same answer for every valid email.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: boolean
+              example: { status: true }
+        '400':
+          description: INVALID_EMAIL or INVALID_INPUT (a field other than email).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetterAuthError'
+              example: { code: INVALID_EMAIL, message: Enter a valid email address. }
+        '403':
+          $ref: '#/components/responses/BetterAuthForbiddenOrigin'
+        '413':
+          description: PAYLOAD_TOO_LARGE (body over 64 KB).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetterAuthError'
+        '429':
+          description: TOO_MANY_ATTEMPTS (per IP or per email; "Too many reset requests. Please wait an hour and try again.") or RESET_EMAIL_DAILY_LIMIT (the app-wide daily cap, Retry-After to midnight IST).
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetterAuthError'
+              example: { code: RESET_EMAIL_DAILY_LIMIT, message: Too many reset emails today. Try again tomorrow or contact us at hello@example.in. }
+        '503':
+          description: EMAIL_NOT_CONFIGURED - no RESEND_API_KEY (and no local outbox); nothing is sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BetterAuthError'
+              example: { code: EMAIL_NOT_CONFIGURED, message: Password reset by email isn't switched on yet. Contact us at hello@example.in. }
 
   # =============================== Account ===============================
   /api/v1/me:
@@ -2516,12 +2591,17 @@ paths:
     post:
       operationId: adminCreatePasswordResetLink
       summary: Create a one-time password reset link
-      description: I7. Returns the URL once (valid 1 hour); any older unused link of the user is invalidated. The token is stored only in Better Auth's verification collection and never logged. 409 INVALID_STATE for deleting users.
+      description: >-
+        I7 (F35). ADMINS ONLY (a manager or a creator - 403 admin_only). Returns the URL once (the app's own address +
+        /reset-password?token=..., valid 1 hour); any older unused link of the user (also an emailed one) is deleted.
+        The token is stored only in Better Auth's verification collection and never logged. Audit
+        user.password_reset_link_created. 409 INVALID_STATE - deleting (deleting users), self (your own account - use
+        Settings, Change password), changed.
       tags: [Admin]
       security:
         - adminSession: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -4272,7 +4352,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/AdminUser'
         - type: object
-          required: [usage, recentJobs, failedLoginCount, deletion, suspension]
+          required: [usage, recentJobs, failedLoginCount, deletion, suspension, resetLink]
           properties:
             usage:
               $ref: '#/components/schemas/UsageSet'
@@ -4310,6 +4390,16 @@ components:
                     reason:
                       type: string
                     at:
+                      $ref: '#/components/schemas/Timestamp'
+            resetLink:
+              description: F35 - an open (unexpired) password-reset link of this user (email or admin). Only its expiry, never the link.
+              oneOf:
+                - type: 'null'
+                - type: object
+                  required: [expiresAt]
+                  additionalProperties: false
+                  properties:
+                    expiresAt:
                       $ref: '#/components/schemas/Timestamp'
     UsageUnits:
       type: object
@@ -4606,8 +4696,21 @@ components:
       properties:
         token:
           type: string
-          minLength: 20
+          description: 32 random bytes, base64url (F35). Anything else is answered INVALID_TOKEN without a lookup.
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        newPassword:
+          type: string
+          minLength: 8
           maxLength: 128
+    RequestPasswordResetRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
         newPassword:
           type: string
           minLength: 8

@@ -153,7 +153,7 @@ Why: video and audio files are large (a 75-second reel ≈ 18 MB). 512 MB of dat
 | 4.1 | `user` | One document per person with an account (Better Auth) | F08 | A2 |
 | 4.2 | `session` | One document per logged-in browser (Better Auth) | F08, F09 | A2 |
 | 4.3 | `account` | The hashed password for each user (Better Auth) | F08 | A2 |
-| 4.4 | `verification` | Admin-issued one-time password-reset links (Better Auth) | F35 | A6 |
+| 4.4 | `verification` | One-time password-reset links, emailed (A7) or admin-issued (I7) (Better Auth's collection, written by our code) | F35 | A6, A7, I7 |
 | 4.5 | `allowlist` | Emails invited to the private beta | F07 | A2 |
 | 4.6 | `rateLimits` | Short-lived counters for "too many attempts" | F08, F09 | A2 |
 | 4.7 | `healthchecks` | Temporary: one test record to prove the connection; dropped at the end of F06 | F06 | A2 |
@@ -306,7 +306,7 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 **Indexes (required, phase A2, created by us, see 4.1):** `{ userId: 1, providerId: 1 }`: find a user's password on login.
 
 #### 4.4 `verification` (Better Auth)
-**Purpose:** stores the **one-time password-reset links** an admin creates (there is no "forgot password" email in V1). Better Auth would normally use it for email verification too, but V1 sends no emails.
+**Purpose:** stores the **one-time password-reset links**: the ones emailed by "Forgot password?" (A7) and the ones an admin creates (I7) (F35). Better Auth would normally use it for email verification too, but V1 sends no verification emails.
 
 ```js
 {
@@ -315,19 +315,22 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
   value: "67330c1a9f1e4b2a7c0d1e01",
   expiresAt: ISODate("2026-11-12T08:00:00.000Z"),
   createdAt: ISODate("2026-11-12T07:00:00.000Z"),
-  updatedAt: ISODate("2026-11-12T07:00:00.000Z")
+  updatedAt: ISODate("2026-11-12T07:00:00.000Z"),
+  via: "email"
 }
 ```
 
 | Field | Type | Meaning | Req |
 |---|---|---|---|
 | `_id` (`id`) | ObjectId | Row id | Auto |
-| `identifier` | string | `reset-password:<token>`. The token is 32 random bytes, shown once to the admin | Auto |
-| `value` | string | The user's id the link belongs to | Auto |
+| `identifier` | string | `reset-password:<token>`. The token is 32 random bytes in base64url (43 characters), only in this row, the email or the admin's one-time answer | Auto |
+| `value` | string | The user's id (hex) the link belongs to, as Better Auth itself would store it | Auto |
 | `expiresAt` | date | Created + **1 hour** | Auto |
 | `createdAt`, `updatedAt` | date | Timestamps | Auto |
+| `via` | `email` \| `admin` | F35: where the link came from; only used for the `user.password_reset` audit entry | Auto |
 
-**Rules:** one live link per user (creating a new one deletes older unused ones); the row is deleted when used; after 1 hour it's invalid. The token is never logged or shown again (see Q15).
+**Rules:** one live link per user (creating a new one, by email or by an admin, deletes the user's older reset rows in the same transaction); the row is deleted when used (A6 deletes it first, in its transaction); after 1 hour it's invalid. Only `active` or `suspended` accounts get or can use one; closing an account (B3) deletes its rows. The token is never logged or shown again (see Q15).
+**As built (F35):** written and read only by our code (`packages/db/src/password-reset.ts`), never by Better Auth (its own reset endpoints stay disabled). "Delete the older rows" filters by `value` + the `reset-password:` prefix without an index of its own: the collection holds at most one live row per user and expired rows delete themselves, so a scan is cheap. **No new index** (if the collection ever grows, add `{ value: 1 }` with the setup script; never by hand on the real database).
 
 **Indexes (required, created by us, see 4.1):** `identifier` (find a reset link); **TTL on `expiresAt`** with `expireAfterSeconds: 0` (expired links delete themselves). Created in phase A2 with the other Better Auth indexes, although the collection is first used in F35.
 
@@ -385,6 +388,8 @@ Your own entry, added in F07 before any admin exists, looks like this (Q14): `{ 
 - The account lockout (`failedLoginCount`, `lockedUntil`) is stored on `user`, not here.
 - **Which IP (F08):** on Vercel the IP comes from `X-Forwarded-For`, which Vercel writes itself. Anywhere else (your computer, a plain `next start`) that header is whatever the caller sent, so it is ignored and all requests share one counter (`untrusted-network`); a made-up address never buys extra attempts. The code: `packages/db/src/rate-limit.ts` (counters) and `apps/web/lib/auth/handler.ts` (which IP).
 - A plain hash of an IP address could be guessed back by trying every IP; we accept that because a counter lives at most one hour.
+
+**As built (F35):** the password-reset counters `reset-password-ip` (A6, 5 / 15 min), `reset-email-ip` (A7, 10 / hour), `reset-email-email` (A7, 3 / hour per lowercased email, known or not; hashed like every subject) and **the app-wide daily cap of reset emails**: one counter per India (IST) day, `_id: "reset-email-day:app:<YYYY-MM-DD>"`, `count` = emails really sent that day, `expiresAt` = the next midnight IST. It is read before A7 answers (50 or more → 429) and taken atomically before each email (`count < 50` in the filter; at the cap the upsert's duplicate `_id` is refused = full); a failed send gives the place back (`count − 1`).
 
 **Indexes:** TTL on `expiresAt` (`expireAfterSeconds: 0`). The `_id` itself is the lookup key, so no other index is needed.
 
@@ -799,6 +804,7 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 
 **Rules:** append-only. No automatic expiry in V1. On account deletion the entries are **anonymized**, not deleted (§6.7).
 **As built (F34):** admin changes (founder decision: changes, not page views): `allowlist.added` / `allowlist.removed` (`actorId` = the admin, `subject: { type: "allowlist", id }`, no email), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"` with the admin or manager as `actorId`, or `"ops_cli"` with `actorId: null`), `user.role_changed` (I16, F34 round 2: `actorId` = the admin, `data: { from, to }` with the roles `creator` / `manager` / `admin`, no email; only when the role really changes), `user.made_admin` (`actorId: null`, `data.via: "ops_cli"`); `subject: { type: "user", id }` for the user actions. `actorId` is whoever made the change, a manager too (managers can do every change except the role). The admin page reads the latest `user.suspended` entry of a user (I5) without an index (a small collection, read for one user at a time).
+**As built (F35):** `user.password_reset_email_sent` (`actorId: null`, the email was asked for anonymously; no address, no token), `user.password_reset_link_created` (I7, `actorId` = the admin, no token) and `user.password_reset` (A6, `actorId` = the user, `data.via: "email" | "admin"`); `subject: { type: "user", id }`.
 **As built (F28):** also `instagram.connected` and `instagram.disconnected` (`subject: { type: "instagramConnection", id }`, no token). **As built (F20):** the first entry type is `storyboard.approved` (`subject: { type: "planVersion", id }`, `data: { projectId, approvalId }`), written in the D8 transaction. Created in F20.
 
 **Indexes:** none in V1 (Q8). Nothing on screen searches it yet; add one when the admin page needs it.
@@ -1421,7 +1427,9 @@ The checks (is this still the current version? is the job slot free? quota left?
 | 14 | Disconnect Instagram | G4 · F28 | connection token removed, `status = revoked`, `revokedAt` + all `scheduled`/`publish_failed` posts → `approval_invalidated` + notifications + audit | Scheduled posts aimed at an account that is gone |
 | 15 | Meta deauthorize callback | J1 · F37 | connection `revoked`, token removed + `scheduled`/`publish_failed` posts → `approval_invalidated` + notification `instagram_reconnect` + audit | Same as 14 |
 | 16 | Suspend a user (admin) | I6 · F34 | user `suspended` + all sessions deleted + jobs asked to stop + `scheduled`/`publish_failed` posts → `approval_invalidated`. **As built (F34):** refused while a post is `publishing`/`outcome_unknown` (checked inside); the status write is conditional (`active` → `suspended`) so it conflicts with H2's write on the user; the waiting publish jobs → `cancelled` (+ `job.cancelled` after the commit); `invalidatedReason: account_suspended` + notification; audit `user.suspended` with the reason. Reactivate (`active`, lock cleared, audit) and make-admin (role + audit) are one transaction each | A suspended user still logged in, or their post still publishing |
-| 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days). **As built (F33):** refused while a post is `publishing`/`outcome_unknown` (checked inside); also the waiting publish jobs → `cancelled`, projects on their publish step → `video_ready`, audit, and the Idempotency-Key answer saved inside | A half-deleted account that can still log in or post |
+| 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted (+ F35: open reset links deleted) + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days). **As built (F33):** refused while a post is `publishing`/`outcome_unknown` (checked inside); also the waiting publish jobs → `cancelled`, projects on their publish step → `video_ready`, audit, and the Idempotency-Key answer saved inside | A half-deleted account that can still log in or post |
+| 18a | **Set a new password with a reset link** | A6 · F35 | reset row deleted (one-time) + the account checked (`active`/`suspended`) + `account.password` set + **every** session of the user deleted + `failedLoginCount = 0`, `lockedUntil = null` + audit `user.password_reset { via }` | A used link that works again, a new password while old sessions stay logged in, or a reset that leaves the account locked |
+| 18b | **Create a reset link** | A7, I7 · F35 | the user's older reset rows deleted + the new row inserted (+ audit `user.password_reset_link_created` for I7), the status re-checked inside | Two live links for one user |
 | 18 | **A job finishes** (the last step of every background job, and the stuck-job sweeper) | Inngest functions · F15 onwards | job final state (`succeeded`/`failed`/`needs_input`/`cancelled`) + project state + clear `activeJobId` + project pointers (e.g. `currentPlanVersionId`, `currentRenderId`) + notification. A short transaction: only these few writes | A finished job while the project still shows "working" forever, or a new video the project doesn't point to |
 
 ### 7.3 Other safety tools (no transaction needed)

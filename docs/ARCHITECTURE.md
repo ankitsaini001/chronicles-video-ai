@@ -457,13 +457,14 @@ healthcheck/{UTC timestamp}-hello.txt     ← only `npm run storage -- check` (F
 - **Better Auth email/password** with the MongoDB adapter, httpOnly secure session cookies (SameSite=Lax), 30-day sessions with rolling refresh.
 - **Sign-up form:** name, email, password, confirm password. **Login form:** email, password.
 - **Password rules:** minimum 8 characters (max 128); hashed by Better Auth (scrypt); never logged or returned.
-- **No email sending in V1** (decision D3), which means:
+- **No email in V1 except password-reset emails** (decision D3, changed by the founder on 2026-12-02 for F35), which means:
   - **no email verification:** the private-beta allow-list (§10.2) controls who can sign up instead;
-  - **no self-service "forgot password":** the login page says *"Forgot your password? Contact the ByteReel team."* An admin creates a **one-time reset link** (valid 1 hour) in the admin page and shares it with the user directly (§24.3).
+  - **self-service "forgot password" by email (F35):** the login page always shows *"Forgot your password?"* → `/forgot-password` → an email (sent with **Resend**, a plain HTTPS call, `RESEND_API_KEY` + `EMAIL_FROM`) with a **one-time reset link** (valid 1 hour) → `/reset-password` → new password, every session logged out, the login lock cleared. The answer is the same whether or not the email has an account (the lookup and sending happen after the answer); limits: 3 per email and 10 per IP per hour, 50 sent emails per IST day for the whole app. Without a Resend key the page says reset by email isn't switched on yet, with the contact address;
+  - **as a backup, an admin creates a one-time reset link** (valid 1 hour, admins only) in the admin page and shares it with the user directly (§24.3). A new link (email or admin) cancels the older one.
 - **Brute-force protection:** login and sign-up are rate-limited per IP and per email (e.g. 5 attempts per 15 min). After 10 failed logins, the account is locked for 15 min.
 - **No account enumeration:** login failures always show *"Email or password is incorrect"*. Conscious private-beta exception: sign-up tells the person whether their email is not invited or already has an account (clear messages for invited people), protected by the sign-up rate limit (5 per 15 min per IP). Revisit when sign-up opens to the public.
 - **Logout** on every page (user menu). Changing the password revokes the user's other sessions.
-- **Better Auth lockdown:** only the 6 auth endpoints documented in API.md §3.2 are exposed (sign-up, sign-in, sign-out, get-session, change-password, reset-password with an admin-issued token). Every other Better Auth default endpoint (update-user, delete-user, list/revoke sessions, change-email, request/forget password, email verification, account linking, …) is disabled with `disabledPaths` and also blocked by the `/api/auth/[...all]` route handler, which forwards only that allow-list and answers 404 otherwise. Our own `/api/v1` endpoints cover profile changes, account deletion and password resets.
+- **Better Auth lockdown:** only the 7 auth endpoints documented in API.md §3.2 are exposed (sign-up, sign-in, sign-out, get-session, change-password, reset-password with a reset link's token, request-password-reset). **F35:** reset-password (A6) and request-password-reset (A7) are answered by our `/api/auth/[...all]` route handler itself, never by Better Auth. Every other Better Auth default endpoint (update-user, delete-user, list/revoke sessions, change-email, Better Auth's own request/forget/reset password, email verification, account linking, …) is disabled with `disabledPaths` and also blocked by the route handler, which allows only that list and answers 404 otherwise. Our own `/api/v1` endpoints cover profile changes, account deletion and the admin's reset links.
 - **Server-owned user fields:** every additional user field is declared with `input: false` (`role`, `status`, `failedLoginCount`, `lockedUntil`, `lastLoginAt`, and the defaults `timezone`, `defaultLanguage`, `defaultVoiceGender`, which change only through `PATCH /api/v1/me`). A user can never set them through sign-up or any auth endpoint.
 
 ### 10.2 Private beta allow-list
@@ -493,8 +494,9 @@ The planner model **cannot** set ownership, approve plans, choose storage paths 
 |---|---|---|
 | `/` | Landing (beta) | **Sign up** / **Log in** |
 | `/signup` | Sign-up form: name, email, password, confirm password | **Create account** |
-| `/login` | Login form: email, password; "Forgot your password? Contact the ByteReel team." | **Log in** |
-| `/reset-password?token=…` | Opened from an admin-issued reset link: new password + confirm | **Set new password** |
+| `/login` | Login form: email, password; "Forgot your password?" → `/forgot-password` (F35) | **Log in** |
+| `/forgot-password` | F35: email → "Check your inbox" (or "reset by email isn't switched on yet") | **Send reset link** |
+| `/reset-password?token=…` | Opened from the reset email or an admin-issued link: new password + confirm; invalid / used link → "Send a new link"; done → "Password updated" | **Set new password** |
 | `/access-pending` | Email not on the allow-list | Request access (mailto/form) |
 | `/dashboard` | Project library: cards with thumbnail, title, state badge, updated time; tabs *Drafts / Ready / Scheduled / Published* | **+ New video** |
 | `/projects/new` | **① Idea:** topic or notes box, *Brainstorm with AI*, language chip, voice chip (Female/Male with ▶ preview) | **Create storyboard** |
@@ -833,13 +835,15 @@ Structured JSON logs (`level, msg, ownerId (hashed), projectId, jobId, stage, du
 Time from idea to storyboard, storyboard→video time, render time, success/failure rate per stage, revisions per project, ElevenLabs characters per video, Gemini tokens per plan, estimated cost per video, publish success rate. These map to the PRD §4 beta measures.
 
 ### 24.3 Admin page (`/admin`)
-Allow-list management; user list (projects, usage, suspend); **create a one-time password-reset link** for a user (shown once, valid 1 h, shared with the user directly; audit-logged); job list with filters (failed, stuck) and **retry**; provider usage and spend vs ceilings; settings editor (limits, models, voices, maintenance mode).
+Allow-list management; user list (projects, usage, suspend); **create a one-time password-reset link** for a user (admins only; the backup to the reset email; shown once, valid 1 h, shared with the user directly; audit-logged); job list with filters (failed, stuck) and **retry**; provider usage and spend vs ceilings; settings editor (limits, models, voices, maintenance mode).
 
 **As built (F34, 2026-12-02):** `/admin` lives in its own route group `app/(admin)` with the normal app shell (top bar; an **Admin** link only for staff). **Roles** (founder 2026-12-02, `packages/db/src/roles.ts`): `creator` | `manager` | `admin`, one fixed set. **Staff** = manager or admin: they open `/admin` (heading "Admin" for both) and use the invite list, users (suspend / reactivate / restore **creator** accounts only; an admin or manager account: "Change their role to Creator first.") and the API costs. Only an **admin** changes roles (I16, the Role control in the user panel; never your own; promoting needs an active account; audit `user.role_changed`). Later admin features (F35, F36) are admin-only unless the founder decides otherwise. Each `/api/v1/admin/*` route declares `access: "staff"` or `access: "admin"` in the shared pipeline (checked right after the session, before the shared 120/min `admin` counter; a unit test checks every route file). The role is read from the database on every request (no cookie cache), so a change counts from the next click, without a logout. Anyone who isn't staff, signed out included, gets the normal "Page not found" (no "Admin" title either), and `/api/v1/admin/*` answers `403 admin_only` (API.md §14.9). The first admin is made with `npm run db -- make-admin <email> [--apply]` (also the emergency way back). Three tabs, the tab in the URL (`?tab=invites|users|costs`):
 - **Invite list** (I1–I3): add an email with a note, email-prefix search, Signed up / Not yet, Remove (future sign-ups only).
 - **Users** (I4–I6, I16): search by name or email, status filter, an Admin / Manager badge, the table scrolls sideways on small screens; a detail panel with today's usage, failed logins / lock, the last 10 jobs (metadata only), the **Role** control (admins only, with a confirm dialog) and **Suspend** (dialog with a reason; one transaction: logged out everywhere, jobs asked to stop, scheduled posts need approval again; refused while a post is publishing; never your own account), **Reactivate** (login lock cleared) or **Restore** for a deleting account ("N days left to restore"; the F33 restore, the login lock cleared too; refused after the 30 days). Each list drops an answer that is no longer the latest (search, period or service changed meanwhile).
 - **API costs** (I13–I15, read only): per service (Gemini split by storyboard / changes / brainstorm / caption, ElevenLabs, Meta call count, video rendering ₹0), totals with videos made and the cost per video, cost per user, and the call log per service. Every amount twice: **paid now** (the stored estimate, ₹0 on free plans) and **on paid plans** (the stored units priced when read with `packages/db/src/price-list.ts`, the ONE price list: official Gemini paid prices per model, ElevenLabs Starter per character, a fixed ₹ per US$, checked 2026-12-02). A model without a price is "price unknown". India time everywhere.
-Jobs, spend ceilings, limits and settings stay for F36; the reset link for F35. Every admin change is audit-logged (not page views).
+Jobs, spend ceilings, limits and settings stay for F36. Every admin change is audit-logged (not page views).
+
+**As built (F35, 2026-12-02):** in the Users panel, **Create reset link** (admins only; disabled on your own row, "use Settings → Change password", and for a deleting account): a confirm dialog, then the link **once** in a read-only box with **Copy** and "Expires at <time IST>" ("Share it only with this person. It's shown once."); closing the dialog forgets it. The panel's Login section shows "A reset link is open, expires …" (I5 `resetLink`, never the link). I7 refuses your own account (409 `self`) and deleting accounts (409 `deleting`); a new link (also one from the email) cancels the older one; audit `user.password_reset_link_created` (no token).
 
 ### 24.4 Alerts
 Sentry for exceptions. Notify the admin (Sentry alert / email from Sentry) when the failure rate spikes, spend reaches 80% of a ceiling, a provider auth error occurs, or a publish fails.
@@ -897,6 +901,10 @@ ELEVENLABS_VOICE_ID_HINDI_MALE, ELEVENLABS_VOICE_ID_HINDI_FEMALE
 # Instagram
 INSTAGRAM_APP_ID, INSTAGRAM_APP_SECRET, INSTAGRAM_REDIRECT_URI (optional; F28 names),
 TOKEN_ENCRYPTION_KEYS, TOKEN_ENCRYPTION_ACTIVE_VERSION
+# Email: password reset only (F35; Resend). Both empty = reset by email "isn't switched on yet"
+RESEND_API_KEY, EMAIL_FROM
+# Local only (refused in production): write emails as files instead of sending them
+EMAIL_OUTBOX_DIR
 # Observability
 SENTRY_DSN
 ```
@@ -929,7 +937,7 @@ Validated at startup with Zod (extending the prototype's config loader); missing
 |---|---|---|
 | D1 | **Email + password sign-up/login form** (Better Auth); no social login | §10.1, §11 |
 | D2 | **Simple polling** (every 2 s) for progress | §19 |
-| D3 | **No email** in V1: no email notifications, no email verification, no self-service password reset (admin-issued reset links instead) | §10.1, §19, §24.3 |
+| D3 | **No email in V1 except password-reset emails (Resend)**: no email notifications, no email verification. Self-service password reset by email + admin-issued reset links as a backup (founder 2026-12-02, F35; before that: no email at all) | §10.1, §19, §24.3 |
 | D4 | **No automatic Gemini model fallback**: show a clear "AI is busy, try again" message instead | §16.1, §20.2 |
 | D5 | **Presigned R2 URLs** for Instagram `video_url` (a proxy route only if Meta rejects them) | §9 |
 | D6 | **No database backups in V1**; planned for a later version | §20.5 |

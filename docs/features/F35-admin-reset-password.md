@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | 🔄 In progress |
+| **Status** | 🧪 Testing |
 | **Phase** | A6 · Settings, admin and launch |
 | **Depends on** | F34 |
 | **Design** | Stitch "ByteReel — Reset password" (project 12598835654714979579): Forgot password page, the reset email, Set a new password page, the admin Create reset link dialog |
@@ -46,25 +46,63 @@ A creator who forgot their password resets it **by themselves**: "Forgot passwor
 2. Put `RESEND_API_KEY` and `EMAIL_FROM` (e.g. `no-reply@<domain>`) in `.env` / the hosting settings.
 3. Send one real test email to yourself.
 
+## How it was built (2026-12-02)
+In plain words, the choices made while building (the approved plan above is unchanged):
+- **Where "Forgot password" lives (A7):** `POST /api/auth/request-password-reset`, next to log in and sign-up, so it gets the same lockdown, Origin and JSON checks and the same `{ code, message }` error shape the forms already handle. **Our own route handler answers it; it never reaches Better Auth.** Better Auth's own "request password reset" stays switched off (its token, redirect address and missing status checks don't fit our rules). Same for **A6** `POST /api/auth/reset-password`: answered by our handler in ONE database transaction (link deleted, password set with Better Auth's own scrypt hasher, every session deleted, login lock cleared, audit), so it is all-or-nothing.
+- **Same answer for every email:** A7 always answers `200 { status: true }` (account or not). Looking the email up, making the link and sending happen **after** the answer (Next's `after()`), so even the time it takes doesn't tell.
+- **The daily cap:** 50 sent reset emails per **India day** (midnight to midnight IST), for the whole app (Resend's free plan allows 100 a day). Only emails really sent count; a failed send gives its place back.
+- **Not switched on:** without `RESEND_API_KEY` A7 answers `503 EMAIL_NOT_CONFIGURED`; the Forgot password page already knows when it loads and shows "Password reset by email isn't switched on yet. Contact us at <contact email>." (no form).
+- **Where `via` is stored:** on the reset link's row in `verification` (`via: "email" | "admin"`); `value` stays the user id exactly as Better Auth would write it. The audit entry `user.password_reset` copies it.
+- **The token:** 32 random bytes (43 characters). It only exists in the database row, the email and the admin's one-time answer; never in a log, the audit log or the admin's user details (`resetLink` shows only the expiry). The reset page sends no Referer, loads nothing from other sites and isn't indexed.
+- **The admin's link** uses the app's own address (`BETTER_AUTH_URL`), like the Instagram callback. Admins can also make one for a manager or another admin (only "your own account" and "deleting" are refused).
+- **Closing an account** (Settings → Delete account) also deletes its open reset link.
+- **The email:** plain text + simple HTML with a dark header, "Reset your password", a gold **Reset password** button, the link written out, "Works once, for 1 hour. If you didn't ask for this, ignore this email." No name, no images, no tracking.
+- **Tests never email anyone:** with `EMAIL_OUTBOX_DIR` the email is written as two files (`.txt` + `.html`) into a folder inside the project. That works with `npm run dev`; in production it is refused (only the automated test server may use it, with `E2E_FAKE_EMAIL=1` on the test database). On the test database the real Resend is never used.
+- **No new index, no new npm package, no cost.** Files: `packages/db/src/password-reset.ts`, `apps/web/lib/email/` (settings, sender, the email), `apps/web/lib/auth/password-reset.ts` (sending after the answer), `apps/web/lib/auth/handler.ts` (A6, A7), `apps/web/app/forgot-password`, `apps/web/app/reset-password`, `apps/web/components/auth/ForgotPasswordForm.tsx`, `ResetPasswordForm.tsx`, `ResetBits.tsx`, I7 `apps/web/app/api/v1/admin/users/[userId]/password-reset-links/route.ts`, the Users panel.
+
+## Privacy sentence (waiting for the founder's OK; the Privacy page is NOT changed yet)
+Proposed new bullet in "4. Services that process data for us", after ElevenLabs:
+> **Resend** (email): your email address and a one-time link to set a new password, only when you ask to reset your password.
+
 ## Steps
-1. Design (Stitch): Forgot password page (form + "check your inbox"), the reset email, Set a new password page (form, expired/used, done), the admin Create reset link dialog. Founder approves.
-2. Server: A7, A6, I7, the email sender (Resend + stand-in), limits and daily cap, audit; unit tests.
-3. Screens: the pages, the login link, the admin dialog and panel note.
-4. Tests: e2e on `bytereel_test` with the email stand-in.
-5. Docs: API.md (§3.2, §3.5, A6, A7, I7, limits), DATABASE.md, ARCHITECTURE (D3, §24.3), openapi, this file, the tracker; Privacy sentence for the founder's OK. Code review and fixes.
-6. Founder test.
+1. ✅ Design (Stitch): Forgot password page (form + "check your inbox"), the reset email, Set a new password page (form, expired/used, done), the admin Create reset link dialog. Founder approved ("ok", 2026-12-02).
+2. ✅ Server: A7, A6, I7, the email sender (Resend + stand-in), limits and daily cap, audit; unit tests.
+3. ✅ Screens: the pages, the login link, the admin dialog and panel note.
+4. ✅ Tests: e2e on `bytereel_test` with the email stand-in.
+5. ✅ Docs: API.md (§3.1, §3.2, §3.5, A6, A7, §3.7, I5, I7, §12, §13), DATABASE.md (§4.4, §4.6, §4.16, §7.2), ARCHITECTURE (D3, §10.1, §11, §24.3, §26.2), openapi, `.env.example`, this file, the tracker; Privacy sentence drafted above for the founder's OK. ⬜ Code review and fixes.
+6. ⬜ Founder test.
 
 ## How we test it (done when all are ticked)
-- [ ] Forgot password: a known and an unknown email get the same answer; only the known one gets an email
-- [ ] The link works once; a used or expired link shows the invalid message
-- [ ] Reset logs the user out everywhere and clears the login lock
-- [ ] Limits: per email, per IP, and the daily cap
-- [ ] Without a Resend key the page says reset by email isn't switched on
-- [ ] Admin reset link: shown once, a new one cancels the old one, managers can't create one, not for yourself
+- [x] Forgot password: a known and an unknown email get the same answer; only the known one gets an email
+- [x] The link works once; a used or expired link shows the invalid message
+- [x] Reset logs the user out everywhere and clears the login lock
+- [x] Limits: per email, per IP, and the daily cap
+- [x] Without a Resend key the page says reset by email isn't switched on
+- [x] Admin reset link: shown once, a new one cancels the old one, managers can't create one, not for yourself
 - [ ] Code review passed (code-reviewer agent)
 - [ ] Founder tested it and said OK
+
+## Founder test
+**A. On your computer, no account needed (nothing is sent; the email is written as a file):**
+1. In the `.env` file in the project root add one line: `EMAIL_OUTBOX_DIR=runs/email-outbox`, then restart `npm run dev`.
+2. Open http://localhost:3000/login → **Forgot your password?** → type the email of one of your test accounts → **Send reset link**. You see "Check your inbox".
+3. Open the folder `runs/email-outbox/`: there is a `.html` file (open it in your browser: that's the email) and a `.txt` file. Click **Reset password**.
+4. Set a new password (try two different passwords first: "The two passwords don't match."). You see "Password updated". Any other browser where that account was logged in is now logged out.
+5. Log in with the new password. Open the same email link again: "This reset link is invalid or has expired."
+6. Try an email that has no account: the page says the same "Check your inbox", but no new file appears in the folder.
+7. As an admin: Admin → Users → a creator → **Create reset link** → Copy. The panel then says "A reset link is open, expires …". On your own row the button is greyed out.
+8. Remove the `EMAIL_OUTBOX_DIR` line and restart: Forgot password now says "Password reset by email isn't switched on yet. Contact us at …".
+
+**B. Optional: one real email (free Resend account, no domain needed yet):**
+1. Sign up at resend.com with the email address you want to receive the test at (Resend's test sender only delivers to the account owner's own address).
+2. Resend → API Keys → create a key with "Sending access". In `.env` set `RESEND_API_KEY=<the key>` and `EMAIL_FROM=onboarding@resend.dev` (and no `EMAIL_OUTBOX_DIR` line, which would win). Restart `npm run dev`.
+3. Use Forgot password with an app account whose email is that same address. The email arrives (check spam too). Any other address gets nothing from Resend (the page still says the same thing, on purpose).
+
+**When the domain exists (F38):** see "When the domain exists" above.
 
 ## Progress log
 | Date | What happened |
 |---|---|
 | 2026-12-02 | Plan approved by the founder ("start"): self-service reset by email via Resend + admin link as backup; domain later (F38) |
+| 2026-12-02 | Design approved ("ok"): the Log in card reused, no new Stitch screen (reference `runs/f35-design/old-reset.png`) |
+| 2026-12-02 | Built: A7 + A6 answered by our auth handler (one transaction for the reset), I7 admin link + I5 `resetLink`, the email (Resend by plain `fetch`, or the local outbox), limits + daily cap (50 per India day), the pages, the admin dialog; B3 also deletes open links. Unit 1,520 (51 new), e2e F35 58/58, F34 110/110, F33 73/73, F09 49/49 (its login-link check updated and a stale `deleting` check fixed), F11 44/44; `next build` OK. Status 🧪 Testing: next the code review, then the founder's test (Privacy sentence waiting for the OK) |
