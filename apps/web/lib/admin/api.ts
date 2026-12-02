@@ -86,11 +86,11 @@ export const SetRoleBodySchema = z.strictObject({
 export const UpdateSettingsBodySchema = z.strictObject({
   expectedVersion: z.number({ error: "must be a number" }).int({ error: "must be a whole number" }).min(0, { error: "must be 0 or more" }),
   emails: z.strictObject({
-    resetPerAddressPer24h: z
+    resetPerAddressPerDay: z
       .number({ error: "must be a number" })
       .int({ error: "must be a whole number" })
-      .min(EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max}` })
-      .max(EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPer24h.max}` }),
+      .min(EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max}` })
+      .max(EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max}` }),
     resetPerDayApp: z
       .number({ error: "must be a number" })
       .int({ error: "must be a whole number" })

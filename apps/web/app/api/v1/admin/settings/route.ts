@@ -7,8 +7,8 @@ import { ApiProblem } from "@/lib/api/v1";
 // I11 GET and I12 PUT /api/v1/admin/settings (docs/API.md §14.9; built in F35 with ONLY the `emails` section,
 // F36 adds maintenance, limits, ceilings, models and voices). ADMINS ONLY (`access: "admin"`: a manager or a
 // creator → 403 FORBIDDEN `admin_only`), the shared admin counter (120 per minute).
-// I11: { version, emails { resetPerAddressPer24h, resetPerDayApp }, updatedAt, updatedBy, resetEmailsToday { sent, resetsAt } }.
-// I12: { expectedVersion, emails { resetPerAddressPer24h 1–10, resetPerDayApp 0–100 } } → ONE transaction: the
+// I11: { version, emails { resetPerAddressPerDay, resetPerDayApp }, updatedAt, updatedBy, resetEmailsToday { sent, resetsAt } }.
+// I12: { expectedVersion, emails { resetPerAddressPerDay 1–10, resetPerDayApp 0–100 } } → ONE transaction: the
 // conditional write on `version` + audit `settings.updated` { from, to } (only the changed fields). Another
 // admin saved first → 409 STALE_VERSION "Settings were changed by someone else. Reload and try again."
 // (details expectedVersion, currentVersion). Out of range → 400 INVALID_INPUT with the field. Answer 200 → the

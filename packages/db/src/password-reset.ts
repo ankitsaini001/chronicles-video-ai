@@ -4,6 +4,7 @@ import { AdminActionError, DAY_MS, istDayStart, IST_OFFSET_MS, toObjectId } from
 import { AUDIT_LOGS_COLLECTION } from "./collections";
 import { USER_COLLECTION } from "./login-guard";
 import { RATE_LIMITS_COLLECTION, type RateLimitDocument } from "./rate-limit";
+import { inTransaction } from "./transaction";
 
 // F35 password reset (docs/API.md §3.5, A6, A7, I7; DATABASE.md §4.4, §4.6, §4.16).
 //
@@ -92,18 +93,6 @@ const links = (db: Db) => db.collection<ResetLinkDocument>(VERIFICATION_COLLECTI
 const users = (db: Db) => db.collection<ResetUser>(USER_COLLECTION);
 const prefixFilter = { $regex: `^${RESET_IDENTIFIER_PREFIX}` };
 
-async function inTransaction<T>(db: Db, work: (session: ClientSession) => Promise<T>): Promise<T> {
-  const session = db.client.startSession();
-  let result: T | undefined;
-  try {
-    await session.withTransaction(async () => {
-      result = await work(session);
-    });
-  } finally {
-    await session.endSession();
-  }
-  return result as T;
-}
 
 /**
  * The guarded write that stands for "this account may reset": only matches an `active` or `suspended` user,
@@ -181,6 +170,8 @@ export async function resetEmailsSentToday(db: Db, now: Date = new Date()): Prom
  * Give it back with `releaseResetEmail` when the email could not be sent (the cap counts sent emails only).
  */
 export async function reserveResetEmail(db: Db, now: Date = new Date(), cap: number = PASSWORD_RESET.emailsPerDay): Promise<{ ok: true; key: string } | { ok: false }> {
+  // A limit of 0 (reset by email switched off) never takes a place, even when no counter exists yet (review S2).
+  if (cap <= 0) return { ok: false };
   const { key, endsAt } = resetEmailDay(now);
   const collection = db.collection<RateLimitDocument>(RATE_LIMITS_COLLECTION);
   // The filter only matches below the cap. At the cap, the upsert tries to insert the same _id and MongoDB

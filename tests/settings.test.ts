@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   API_RATE_LIMITS,
+  AUTH_RATE_LIMITS,
   EMAIL_SETTINGS_DEFAULTS,
+  IST_OFFSET_SECONDS,
+  rateLimitWindow,
+  resetEmailDay,
   readSettings,
   readSettingsOrDefaults,
   SETTINGS_MESSAGES,
@@ -70,14 +74,14 @@ function fakeDb(initial: Doc | null = null, options: { failRead?: boolean } = {}
 }
 
 describe("the settings document: defaults", () => {
-  it("no document → version 0 and the defaults: 3 per address per 24 hours, 50 per day", async () => {
-    expect(EMAIL_SETTINGS_DEFAULTS).toEqual({ resetPerAddressPer24h: 3, resetPerDayApp: 50 });
-    expect(await readSettings(fakeDb().db)).toEqual({ version: 0, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 }, updatedAt: null, updatedBy: null });
+  it("no document → version 0 and the defaults: 3 per address per India day, 50 per day", async () => {
+    expect(EMAIL_SETTINGS_DEFAULTS).toEqual({ resetPerAddressPerDay: 3, resetPerDayApp: 50 });
+    expect(await readSettings(fakeDb().db)).toEqual({ version: 0, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 }, updatedAt: null, updatedBy: null });
   });
 
   it("a missing or out-of-range field reads as its default; a stored 0 per day stays 0 (switched off)", () => {
-    expect(toAppSettings({ _id: "global", version: 4, emails: { resetPerDayApp: 0 } }).emails).toEqual({ resetPerAddressPer24h: 3, resetPerDayApp: 0 });
-    expect(toAppSettings({ _id: "global", version: 4, emails: { resetPerAddressPer24h: 99, resetPerDayApp: 1.5 } as never }).emails).toEqual(EMAIL_SETTINGS_DEFAULTS);
+    expect(toAppSettings({ _id: "global", version: 4, emails: { resetPerDayApp: 0 } }).emails).toEqual({ resetPerAddressPerDay: 3, resetPerDayApp: 0 });
+    expect(toAppSettings({ _id: "global", version: 4, emails: { resetPerAddressPerDay: 99, resetPerDayApp: 1.5 } as never }).emails).toEqual(EMAIL_SETTINGS_DEFAULTS);
     expect(toAppSettings({ _id: "global", version: 4 }).emails).toEqual(EMAIL_SETTINGS_DEFAULTS);
   });
 
@@ -93,77 +97,90 @@ describe("I12 save (updateEmailSettings)", () => {
   it("the first save inserts version 1; audit settings.updated { from, to } with only the changed fields, the admin as actor", async () => {
     const f = fakeDb();
     const now = new Date("2026-12-02T10:00:00Z");
-    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 20 }, now });
-    expect(out).toEqual({ change: "changed", settings: { version: 1, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 20 }, updatedAt: now.toISOString(), updatedBy: ADMIN_ID } });
-    expect(f.doc()).toMatchObject({ _id: "global", version: 1, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 20 } });
+    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 }, now });
+    expect(out).toEqual({ change: "changed", settings: { version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 }, updatedAt: now.toISOString(), updatedBy: ADMIN_ID } });
+    expect(f.doc()).toMatchObject({ _id: "global", version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 } });
     expect(f.audits).toHaveLength(1);
     expect(f.audits[0]).toMatchObject({ action: "settings.updated", subject: { type: "settings", id: "global" }, data: { from: { emails: { resetPerDayApp: 50 } }, to: { emails: { resetPerDayApp: 20 } } }, at: now });
     expect((f.audits[0]!.actorId as ObjectId).toHexString()).toBe(ADMIN_ID);
   });
 
   it("the next save: version + 1 (conditional on the version read)", async () => {
-    const f = fakeDb({ _id: "global", version: 3, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
-    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 3, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 0 } });
+    const f = fakeDb({ _id: "global", version: 3, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } });
+    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 3, emails: { resetPerAddressPerDay: 5, resetPerDayApp: 0 } });
     expect(out.settings.version).toBe(4);
-    expect(f.doc()).toMatchObject({ version: 4, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 0 } });
-    expect(f.audits[0]!.data).toEqual({ from: { emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } }, to: { emails: { resetPerAddressPer24h: 5, resetPerDayApp: 0 } } });
+    expect(f.doc()).toMatchObject({ version: 4, emails: { resetPerAddressPerDay: 5, resetPerDayApp: 0 } });
+    expect(f.audits[0]!.data).toEqual({ from: { emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } }, to: { emails: { resetPerAddressPerDay: 5, resetPerDayApp: 0 } } });
   });
 
   it("nothing changed → unchanged, same version, no audit", async () => {
-    const f = fakeDb({ _id: "global", version: 2, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
-    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 2, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
+    const f = fakeDb({ _id: "global", version: 2, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } });
+    const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 2, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } });
     expect(out.change).toBe("unchanged");
     expect(out.settings.version).toBe(2);
     expect(f.audits).toHaveLength(0);
   });
 
   it("stale version: the page read an older version → SettingsStaleError (409 'Settings were changed by someone else. Reload and try again.'), nothing written", async () => {
-    const f = fakeDb({ _id: "global", version: 5, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
-    const error = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 4, emails: { resetPerAddressPer24h: 4, resetPerDayApp: 50 } }).catch((e: unknown) => e);
+    const f = fakeDb({ _id: "global", version: 5, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } });
+    const error = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 4, emails: { resetPerAddressPerDay: 4, resetPerDayApp: 50 } }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(SettingsStaleError);
     expect((error as SettingsStaleError).message).toBe("Settings were changed by someone else. Reload and try again.");
     expect(SETTINGS_MESSAGES.STALE).toBe((error as Error).message);
     expect(error).toMatchObject({ expectedVersion: 4, currentVersion: 5 });
-    expect(f.doc()).toMatchObject({ version: 5, emails: { resetPerAddressPer24h: 3 } });
+    expect(f.doc()).toMatchObject({ version: 5, emails: { resetPerAddressPerDay: 3 } });
     expect(f.audits).toHaveLength(0);
   });
 
   it("another admin saves between the read and the write → stale (the conditional write matches nothing); also two first saves", async () => {
-    const f = fakeDb({ _id: "global", version: 1, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
-    f.onBeforeWrite(() => f.setDoc({ _id: "global", version: 2, emails: { resetPerAddressPer24h: 9, resetPerDayApp: 50 } }));
-    await expect(updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 1, emails: { resetPerAddressPer24h: 4, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(SettingsStaleError);
+    const f = fakeDb({ _id: "global", version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 } });
+    f.onBeforeWrite(() => f.setDoc({ _id: "global", version: 2, emails: { resetPerAddressPerDay: 9, resetPerDayApp: 50 } }));
+    await expect(updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 1, emails: { resetPerAddressPerDay: 4, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(SettingsStaleError);
     const g = fakeDb();
-    g.onBeforeWrite(() => g.setDoc({ _id: "global", version: 1, emails: { resetPerAddressPer24h: 9, resetPerDayApp: 50 } }));
-    await expect(updateEmailSettings(g.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPer24h: 4, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(SettingsStaleError);
+    g.onBeforeWrite(() => g.setDoc({ _id: "global", version: 1, emails: { resetPerAddressPerDay: 9, resetPerDayApp: 50 } }));
+    await expect(updateEmailSettings(g.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPerDay: 4, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(SettingsStaleError);
     expect([f.audits.length, g.audits.length]).toEqual([0, 0]);
   });
 
   it("out of range never reaches the database (RangeError)", async () => {
     const f = fakeDb();
-    await expect(updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPer24h: 0, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(RangeError);
+    await expect(updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPerDay: 0, resetPerDayApp: 50 } })).rejects.toBeInstanceOf(RangeError);
     expect(f.doc()).toBeNull();
+  });
+});
+
+describe("review S1: the per-address counter runs per India day", () => {
+  it("rateLimitWindow with offsetSeconds: the window is midnight to midnight IST; other rules keep UTC-aligned windows", () => {
+    const rule = AUTH_RATE_LIMITS.resetEmailPerEmail;
+    expect(rateLimitWindow(rule, new Date("2026-12-02T18:29:59Z"))).toEqual({ start: new Date("2026-12-01T18:30:00Z"), end: new Date("2026-12-02T18:30:00Z") });
+    expect(rateLimitWindow(rule, new Date("2026-12-02T18:30:00Z"))).toEqual({ start: new Date("2026-12-02T18:30:00Z"), end: new Date("2026-12-03T18:30:00Z") });
+    // The same day as the app-wide cap.
+    expect(rateLimitWindow(rule, new Date("2026-12-02T10:00:00Z")).end).toEqual(resetEmailDay(new Date("2026-12-02T10:00:00Z")).endsAt);
+    // A rule without an offset is unchanged (15-minute windows from the epoch).
+    expect(rateLimitWindow(AUTH_RATE_LIMITS.signInPerIp, new Date("2026-12-02T10:07:00Z"))).toEqual({ start: new Date("2026-12-02T10:00:00Z"), end: new Date("2026-12-02T10:15:00Z") });
+    expect(IST_OFFSET_SECONDS).toBe(19_800);
   });
 });
 
 describe("I12 body ranges", () => {
   const body = (emails: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ expectedVersion: 1, emails, ...extra });
   it.each([
-    [{ resetPerAddressPer24h: 1, resetPerDayApp: 0 }, true],
-    [{ resetPerAddressPer24h: 10, resetPerDayApp: 100 }, true],
-    [{ resetPerAddressPer24h: 0, resetPerDayApp: 50 }, false],
-    [{ resetPerAddressPer24h: 11, resetPerDayApp: 50 }, false],
-    [{ resetPerAddressPer24h: 3, resetPerDayApp: -1 }, false],
-    [{ resetPerAddressPer24h: 3, resetPerDayApp: 101 }, false],
-    [{ resetPerAddressPer24h: 2.5, resetPerDayApp: 50 }, false],
-    [{ resetPerAddressPer24h: "3", resetPerDayApp: 50 }, false],
-    [{ resetPerAddressPer24h: 3 }, false],
-    [{ resetPerAddressPer24h: 3, resetPerDayApp: 50, perIp: 20 }, false],
+    [{ resetPerAddressPerDay: 1, resetPerDayApp: 0 }, true],
+    [{ resetPerAddressPerDay: 10, resetPerDayApp: 100 }, true],
+    [{ resetPerAddressPerDay: 0, resetPerDayApp: 50 }, false],
+    [{ resetPerAddressPerDay: 11, resetPerDayApp: 50 }, false],
+    [{ resetPerAddressPerDay: 3, resetPerDayApp: -1 }, false],
+    [{ resetPerAddressPerDay: 3, resetPerDayApp: 101 }, false],
+    [{ resetPerAddressPerDay: 2.5, resetPerDayApp: 50 }, false],
+    [{ resetPerAddressPerDay: "3", resetPerDayApp: 50 }, false],
+    [{ resetPerAddressPerDay: 3 }, false],
+    [{ resetPerAddressPerDay: 3, resetPerDayApp: 50, perIp: 20 }, false],
   ])("emails %j → valid %s", (emails, ok) => {
     expect(UpdateSettingsBodySchema.safeParse(body(emails)).success).toBe(ok);
   });
 
   it("expectedVersion is required, a whole number ≥ 0; no other section yet (F36 adds them)", () => {
-    const emails = { resetPerAddressPer24h: 3, resetPerDayApp: 50 };
+    const emails = { resetPerAddressPerDay: 3, resetPerDayApp: 50 };
     expect(UpdateSettingsBodySchema.safeParse({ emails }).success).toBe(false);
     expect(UpdateSettingsBodySchema.safeParse({ expectedVersion: -1, emails }).success).toBe(false);
     expect(UpdateSettingsBodySchema.safeParse({ expectedVersion: 0, emails, limits: {} }).success).toBe(false);

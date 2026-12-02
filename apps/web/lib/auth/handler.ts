@@ -18,9 +18,10 @@ import { AUTH_MESSAGES, SIGN_IN_LIMITS, SIGN_UP_LIMITS } from "./messages";
 //      is logged out), Better Auth's wrong-password answer gets our plain words
 //   7. request-password-reset (A7, F35, answered HERE, never by Better Auth): email switched on (else 503
 //      EMAIL_NOT_CONFIGURED), the admin's email settings read (Admin → Settings; a daily limit of 0 = switched
-//      off: 503 EMAIL_RESET_OFF), 10 per hour per IP, strict body { email }, the per-address limit in a fixed
-//      24-hour window (setting, default 3; known or not), the app-wide daily limit (setting, default 50;
-//      429 RESET_EMAIL_DAILY_LIMIT), then ALWAYS the same 200 { status: true }.
+//      off: 503 EMAIL_RESET_OFF), 10 per hour per IP, strict body { email }, the per-address limit per India
+//      day (setting, default 3; known or not), the app-wide daily limit (setting, default 50; 429
+//      RESET_EMAIL_DAILY_LIMIT), then ALWAYS the same 200 { status: true }. The after-task reads the daily
+//      limit again when it reserves its place, so a limit changed meanwhile (e.g. to 0) still counts.
 //      Looking the email up and sending happen after the answer (`sendResetEmailLater`, Next's after()), so
 //      neither the answer nor its timing tells whether the email has an account.
 //   8. reset-password (A6, F35, answered HERE): 5 per 15 minutes per IP, strict body { token, newPassword
@@ -51,13 +52,13 @@ export interface AuthHandlerDeps {
     emailConfigured: () => boolean;
     hitEmailIpLimit: (ip: string) => Promise<RateLimitResult>;
     /** The admin's email limits (Admin → Settings; defaults when unset or unreadable). Read on every A7 request. */
-    emailSettings: () => Promise<{ resetPerAddressPer24h: number; resetPerDayApp: number }>;
-    /** Per (lowercased) email, known or not, in a fixed 24-hour window, with this limit; the counter stores only its hash. */
+    emailSettings: () => Promise<{ resetPerAddressPerDay: number; resetPerDayApp: number }>;
+    /** Per (lowercased) email, known or not, per India day, with this limit; the counter stores only its hash. */
     hitEmailLimit: (email: string, limit: number) => Promise<RateLimitResult>;
     /** Reset emails sent today (India day) and when that day ends. */
     sentToday: () => Promise<{ sent: number; endsAt: Date }>;
-    /** Look the email up and send AFTER the answer (Next's after()), under this daily limit. Never awaited here. */
-    sendResetEmailLater: (email: string, dailyLimit: number) => void;
+    /** Look the email up and send AFTER the answer (Next's after()); it reads the daily limit again then. Never awaited here. */
+    sendResetEmailLater: (email: string) => void;
     hitResetIpLimit: (ip: string) => Promise<RateLimitResult>;
     /** The A6 transaction. False: unknown, used or expired link, or an account that can't reset. */
     resetPassword: (token: string, newPassword: string) => Promise<boolean>;
@@ -183,7 +184,7 @@ async function requestPasswordReset(request: Request, deps: AuthHandlerDeps): Pr
   if (!checked.ok) return authError(checked.status, checked.code, checked.message);
   const { email } = checked.value;
 
-  const emailLimit = await reset.hitEmailLimit(email, limits.resetPerAddressPer24h);
+  const emailLimit = await reset.hitEmailLimit(email, limits.resetPerAddressPerDay);
   if (!emailLimit.allowed) return authError(429, "TOO_MANY_ATTEMPTS", AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS_EMAIL, { "Retry-After": String(emailLimit.retryAfterSeconds) });
   const today = await reset.sentToday();
   // A limit lowered below today's count stops the emails for the rest of the day.
@@ -191,7 +192,7 @@ async function requestPasswordReset(request: Request, deps: AuthHandlerDeps): Pr
     const retryAfter = Math.max(1, Math.ceil((today.endsAt.getTime() - Date.now()) / 1000));
     return authError(429, "RESET_EMAIL_DAILY_LIMIT", AUTH_MESSAGES.RESET_EMAIL_DAILY_LIMIT, { "Retry-After": String(retryAfter) });
   }
-  reset.sendResetEmailLater(email, limits.resetPerDayApp);
+  reset.sendResetEmailLater(email);
   return Response.json({ status: true }, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 

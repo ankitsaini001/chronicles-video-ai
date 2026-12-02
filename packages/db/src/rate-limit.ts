@@ -18,7 +18,15 @@ export interface RateLimitRule {
   limit: number;
   /** Window length in seconds. */
   windowSeconds: number;
+  /**
+   * Optional: shifts where the fixed windows start, in seconds (F35 review S1). A day-long window with
+   * `offsetSeconds: IST_OFFSET_SECONDS` runs from midnight to midnight India time instead of UTC. Default 0.
+   */
+  offsetSeconds?: number;
 }
+
+/** India Standard Time is UTC + 5:30, all year. */
+export const IST_OFFSET_SECONDS = (5 * 60 + 30) * 60;
 
 /** The auth limits from API.md §3.7. The A5 limit came with F33; A6 and A7 with F35. */
 export const AUTH_RATE_LIMITS = {
@@ -37,12 +45,12 @@ export const AUTH_RATE_LIMITS = {
   /** A7 ask for a reset email: 10 per hour per IP address (F35). */
   resetEmailPerIp: { name: "reset-email-ip", limit: 10, windowSeconds: 60 * 60 },
   /**
-   * A7 ask for a reset email: per (lowercased) email, known or not, in a fixed 24-hour window (F35, founder
-   * 2026-12-02). `limit` here is only the default: the route uses the admin's setting
-   * (settings.emails.resetPerAddressPer24h, 1–10). Stored hashed, like every counter. A new name, so a counter
-   * of the old 1-hour rule can never share an id with a 24-hour window.
+   * A7 ask for a reset email: per (lowercased) email, known or not, per India day (midnight to midnight IST,
+   * the same day as the app-wide cap; F35, founder 2026-12-02, review S1). `limit` here is only the default:
+   * the route uses the admin's setting (settings.emails.resetPerAddressPerDay, 1–10). Stored hashed, like every
+   * counter. Its own name, so counters of the earlier 1-hour and 24-hour rules can never share an id with it.
    */
-  resetEmailPerEmail: { name: "reset-email-email-24h", limit: 3, windowSeconds: 24 * 60 * 60 },
+  resetEmailPerEmail: { name: "reset-email-email-day", limit: 3, windowSeconds: 24 * 60 * 60, offsetSeconds: IST_OFFSET_SECONDS },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** The /api/v1 limits from API.md §10.3, per signed-in user. More arrive with each endpoint. */
@@ -112,10 +120,11 @@ export function hashRateLimitSubject(subject: string): string {
   return createHash("sha256").update(subject, "utf8").digest("hex");
 }
 
-/** The fixed window that `now` falls into. */
+/** The fixed window that `now` falls into (shifted by the rule's `offsetSeconds`, if any). */
 export function rateLimitWindow(rule: RateLimitRule, now: Date): { start: Date; end: Date } {
   const length = rule.windowSeconds * 1000;
-  const start = Math.floor(now.getTime() / length) * length;
+  const offset = (rule.offsetSeconds ?? 0) * 1000;
+  const start = Math.floor((now.getTime() + offset) / length) * length - offset;
   return { start: new Date(start), end: new Date(start + length) };
 }
 

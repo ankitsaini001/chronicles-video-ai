@@ -11,6 +11,7 @@ import { openResetLinkOf } from "./password-reset";
 import { hasPostInFlight, invalidateOpenPosts, POSTS_COLLECTION, type PostDocument } from "./post-approval";
 import { PROJECTS_COLLECTION } from "./projects";
 import { isStaffRole, STAFF_ROLES, toUserRole, type UserRole } from "./roles";
+import { inTransaction } from "./transaction";
 import { readUsageCount } from "./usage-counters";
 import { DEFAULT_TIMEZONE, isValidTimezone, USAGE_LIMITS, usagePeriods } from "./usage";
 
@@ -61,18 +62,6 @@ export const SUSPEND_REASON_MAX = 200;
 const users = (db: Db) => db.collection<AdminUserDocument>(USER_COLLECTION);
 const allowlist = (db: Db) => db.collection<AllowlistEntry>(ALLOWLIST_COLLECTION);
 
-async function inTransaction<T>(db: Db, work: (session: ClientSession) => Promise<T>): Promise<T> {
-  const session = db.client.startSession();
-  let result: T | undefined;
-  try {
-    await session.withTransaction(async () => {
-      result = await work(session);
-    });
-  } finally {
-    await session.endSession();
-  }
-  return result as T;
-}
 
 function audit(actorId: ObjectId | null, action: string, subject: { type: string; id: ObjectId }, data: Record<string, unknown>, at: Date) {
   return { schemaVersion: 1, actorId, action, subject, data, at };

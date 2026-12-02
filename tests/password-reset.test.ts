@@ -375,11 +375,44 @@ describe("who gets an email; the app-wide daily cap", () => {
     expect(await createEmailResetLink(db, { userId: new ObjectId(USER_ID) })).toBeNull();
   });
 
-  it("the limits: 3 per email per 24 hours (default, a new counter name), 10 per IP per hour, A6 5 per 15 minutes per IP, 50 emails per India day", () => {
-    expect(AUTH_RATE_LIMITS.resetEmailPerEmail).toEqual({ name: "reset-email-email-24h", limit: 3, windowSeconds: 86_400 });
+  it("the limits: 3 per email per India day (default, its own counter name), 10 per IP per hour, A6 5 per 15 minutes per IP, 50 emails per India day", () => {
+    expect(AUTH_RATE_LIMITS.resetEmailPerEmail).toEqual({ name: "reset-email-email-day", limit: 3, windowSeconds: 86_400, offsetSeconds: 19_800 });
     expect(AUTH_RATE_LIMITS.resetEmailPerIp).toEqual({ name: "reset-email-ip", limit: 10, windowSeconds: 3600 });
     expect(AUTH_RATE_LIMITS.resetPasswordPerIp).toEqual({ name: "reset-password-ip", limit: 5, windowSeconds: 900 });
     expect(PASSWORD_RESET.emailsPerDay).toBe(50);
+  });
+
+  it("review S2: a daily limit of 0 never takes a place, not even on a fresh day (no counter yet)", async () => {
+    const { db, col } = fakeDb();
+    expect(await reserveResetEmail(db, new Date("2026-12-02T10:00:00Z"), 0)).toEqual({ ok: false });
+    expect(col("rateLimits").docs).toHaveLength(0);
+  });
+
+  it("review S2: switched to 0 between the request and the send → nothing sent, no link, no place taken", async () => {
+    const { db, col } = fakeDb();
+    let perDay = 50;
+    const sent: EmailMessage[] = [];
+    const deps: ResetEmailDeps = {
+      findRecipient: (email) => findResetEmailRecipient(db, email),
+      // As the route does: the limit is read again at reserve time.
+      reserve: async () => reserveResetEmail(db, new Date(), perDay),
+      release: (key) => releaseResetEmail(db, key),
+      createLink: (userId) => createEmailResetLink(db, { userId }),
+      cancelLink: async () => undefined,
+      retireOlderLinks: async () => undefined,
+      recordSent: async () => undefined,
+      send: async (message) => void sent.push(message),
+      appOrigin: APP,
+      logError: () => undefined,
+    };
+    perDay = 0; // an admin saved 0 after A7 answered 200
+    expect(await sendPasswordResetEmail("riya@example.com", deps)).toBe("daily_limit");
+    expect(sent).toEqual([]);
+    expect(col("verification").docs).toHaveLength(0);
+    expect(col("rateLimits").docs).toHaveLength(0);
+    perDay = 50;
+    expect(await sendPasswordResetEmail("riya@example.com", deps)).toBe("sent");
+    expect(sent).toHaveLength(1);
   });
 
   it("the day is the India day (midnight IST = 18:30 UTC)", () => {
@@ -409,7 +442,6 @@ function limit(allowed: boolean, retryAfterSeconds = 77): RateLimitResult {
 
 function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: boolean; sent?: number; resetOk?: boolean; resetIp?: boolean; perAddress?: number; perDay?: number } = {}) {
   const later: string[] = [];
-  const laterLimits: number[] = [];
   const hits: string[] = [];
   const resets: { token: string; newPassword: string }[] = [];
   const forwarded: Request[] = [];
@@ -434,16 +466,13 @@ function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: bool
         hits.push(`ip:${ip}`);
         return limit(options.ip ?? true, 1800);
       },
-      emailSettings: async () => ({ resetPerAddressPer24h: options.perAddress ?? 3, resetPerDayApp: options.perDay ?? 50 }),
+      emailSettings: async () => ({ resetPerAddressPerDay: options.perAddress ?? 3, resetPerDayApp: options.perDay ?? 50 }),
       hitEmailLimit: async (email, max) => {
         hits.push(`email:${email}:${max}`);
         return limit(options.email ?? true, 900);
       },
       sentToday: async () => ({ sent: options.sent ?? 0, endsAt: new Date(Date.now() + 5 * 3_600_000) }),
-      sendResetEmailLater: (email, dailyLimit) => {
-        later.push(email);
-        laterLimits.push(dailyLimit);
-      },
+      sendResetEmailLater: (email) => void later.push(email),
       hitResetIpLimit: async (ip) => {
         hits.push(`reset-ip:${ip}`);
         return limit(options.resetIp ?? true, 600);
@@ -454,7 +483,7 @@ function handlerDeps(options: { configured?: boolean; ip?: boolean; email?: bool
       },
     },
   };
-  return { d, later, laterLimits, hits, resets, forwarded };
+  return { d, later, hits, resets, forwarded };
 }
 
 const post = (pathname: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -486,7 +515,7 @@ describe("A7 request a reset email (handler)", () => {
     expect(later).toEqual([]);
   });
 
-  it("over the IP limit (10 / h) or the per-address limit (24 h) → 429 TOO_MANY_ATTEMPTS + Retry-After, nothing sent", async () => {
+  it("over the IP limit (10 / h) or the per-address limit (India day) → 429 TOO_MANY_ATTEMPTS + Retry-After, nothing sent", async () => {
     for (const [opts, retry, message] of [
       [{ ip: false }, "1800", AUTH_MESSAGES.TOO_MANY_RESET_REQUESTS],
       [{ email: false }, "900", "Too many reset requests for this email. Please try again tomorrow."],
@@ -500,11 +529,11 @@ describe("A7 request a reset email (handler)", () => {
     }
   });
 
-  it("the admin's settings: the per-address limit and the daily cap come from them (and the after-task gets the cap)", async () => {
-    const { d, hits, laterLimits } = handlerDeps({ perAddress: 7, perDay: 20 });
+  it("the admin's settings: the per-address limit and the daily cap come from them", async () => {
+    const { d, hits, later } = handlerDeps({ perAddress: 7, perDay: 20 });
     expect((await handleAuthRequest(post("/api/auth/request-password-reset", { email: "riya@example.com" }), d)).status).toBe(200);
     expect(hits).toContain("email:riya@example.com:7");
-    expect(laterLimits).toEqual([20]);
+    expect(later).toEqual(["riya@example.com"]);
     const capped = handlerDeps({ perDay: 20, sent: 20 });
     expect((await handleAuthRequest(post("/api/auth/request-password-reset", { email: "riya@example.com" }), capped.d)).status).toBe(429);
     // A limit lowered below today's count: no more emails today.

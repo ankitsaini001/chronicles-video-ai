@@ -55,12 +55,13 @@ async function handle(request: Request): Promise<Response> {
       emailSettings: async () => (await readSettingsOrDefaults(database)).emails,
       hitEmailLimit: (email, limit) => hitRateLimit(database, { ...AUTH_RATE_LIMITS.resetEmailPerEmail, limit }, email),
       sentToday: async () => ({ sent: await resetEmailsSentToday(database), endsAt: resetEmailDay(new Date()).endsAt }),
-      sendResetEmailLater: (email, dailyLimit) =>
+      sendResetEmailLater: (email) =>
         after(async () => {
           const { config } = readEmailConfig(process.env);
           await sendPasswordResetEmail(email, {
             findRecipient: (e) => findResetEmailRecipient(database, e),
-            reserve: () => reserveResetEmail(database, new Date(), dailyLimit),
+            // The daily limit read again NOW (review S2): switched to 0 or lowered since the request → nothing sent.
+            reserve: async () => reserveResetEmail(database, new Date(), (await readSettingsOrDefaults(database)).emails.resetPerDayApp),
             release: (key) => releaseResetEmail(database, key),
             createLink: (userId) => createEmailResetLink(database, { userId }),
             cancelLink: (rowId) => cancelResetLink(database, rowId),
