@@ -954,7 +954,7 @@ Render time and cost on Vercel Sandbox; cold-start time; storyboard latency afte
 | Risk | Mitigation |
 |---|---|
 | Gemini free-tier overload (seen: 3.8/3.7 Flash) | Retries + a clear "try again" message; admin can change the model; the paid tier before launch |
-| Users forget passwords (no email reset in V1) | Admin-issued one-time reset links; email reset in a later version |
+| Users forget passwords | F35: self-service reset by email (Resend, one-time link, 1 hour, same answer for every email, limits + a daily cap) with admin-issued one-time links as a backup |
 | ElevenLabs free plan can't use Indian voices via the API | Premade voices for testing; **paid plan before launch** |
 | Vercel Sandbox render too slow/costly | Benchmark; Lambda or VPS fallback behind the `Renderer` interface |
 | Meta App Review delay | Start early; testers meanwhile; download always works |

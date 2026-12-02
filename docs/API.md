@@ -289,21 +289,23 @@ A. By email (self-service)
       AFTER the answer (Next after(), so the timing doesn't tell either):
               only an `active` or `suspended` account gets an email (unknown email / `deleting`: nothing)
               one of today's places taken (atomic, only below the cap)
-              token = 32 random bytes (base64url); verification row
-              { identifier: "reset-password:<token>", value: userId, expiresAt: now + 1 h, via: "email" }
-              (older reset rows of the user deleted in the same transaction: one live link)
+              token = 32 random bytes (base64url); in one transaction a guarded write on the user
+              (status active|suspended, updatedAt) + a NEW verification row
+              { identifier: "reset-password:<sha256(token), base64url>", value: userId, expiresAt: now + 1 h, via: "email" }
               Resend sends "Reset your <product> password" with <app>/reset-password?token=<token>
-              sent → audit "user.password_reset_email_sent" (no address, no token)
-              not sent → the row removed, the place given back (only sent emails count), logged without
-              the address or the link
+              sent → the user's OLDER reset rows deleted (one live link) + audit "user.password_reset_email_sent"
+                     (no address, no token)
+              not sent (a Resend timeout too) → only the new row removed (an older link keeps working), the
+                     place given back (only sent emails count), logged without the address or the link
 2. The page says "Check your inbox. If an account exists for <email>, we've sent a link. It works once,
    for 1 hour. Check your spam folder too."
 
 B. By an admin (backup)
 1. Admin: /admin → Users → user → "Create reset link"
       → POST /api/v1/admin/users/{userId}/password-reset-links                (I7, admin only)
-      server: not yourself (409 self), not `deleting` (409 deleting); one transaction: older reset rows of
-              the user deleted (also an emailed one), new row { …, via: "admin" }, audit
+      server: not yourself (409 self); one transaction: a guarded write on the user (active|suspended,
+              else 409 deleting / 404 / 409 changed), older reset rows of the user deleted (also an emailed
+              one), new row { …, via: "admin" } (the token stored hashed), audit
               "user.password_reset_link_created" (no token)
       → 201 { url: "<app>/reset-password?token=<token>", expiresAt }   ← shown ONCE
 2. Admin shares the URL with the user directly. The user panel then notes "A reset link is open, expires …"
@@ -324,7 +326,7 @@ C. Setting the password (both)
    Closing an account (B3) also deletes its open reset link.
 ```
 
-**Token hygiene:** the token is only in the verification row, the email and the admin's one-time answer: never in a log, the audit log or I5. The reset page sends no `Referer` (`<meta name="referrer" content="no-referrer">`, and the form's request uses `referrerPolicy: no-referrer`), loads nothing from other sites and is not indexed. The token stays in the address (`?token=`), so the hosting's request log can see it; it works only once and only for 1 hour.
+**Token hygiene:** the token itself is only in the email and the admin's one-time answer; the database keeps only its SHA-256 (review NICE 7), so a copy of the database can't reset anyone's password. Never in a log, the audit log or I5; `next dev` doesn't log `/reset-password?…` requests (`logging.incomingRequests.ignore` in `next.config.ts`, review SHOULD 2). The reset page sends no `Referer` (`<meta name="referrer" content="no-referrer">`, and the form's request uses `referrerPolicy: no-referrer`), loads nothing from other sites and is not indexed. The token stays in the address (`?token=`, so reloading the form works), so the hosting's request log can see it; it works only once and only for 1 hour.
 
 **Email settings** (server, `apps/web/lib/email/config.ts`): `RESEND_API_KEY` + `EMAIL_FROM` → Resend (a plain `fetch` to `https://api.resend.com/emails`, no library; `EMAIL_FROM=onboarding@resend.dev` works before the domain exists, but Resend's test sender delivers only to the Resend account owner's own address); `EMAIL_OUTBOX_DIR` (a folder inside the project, e.g. `runs/email-outbox`) → each email is written as `.txt` + `.html` files instead, nothing sent: for your own computer only, refused in production (`next start`, Vercel) except the automated test server (`E2E_FAKE_EMAIL=1`, `bytereel_test`, `localhost:3230–3239`); neither → "not switched on". On `bytereel_test` the real Resend is never used.
 
@@ -2127,7 +2129,7 @@ Success `200` → `AdminUser`. Errors: `400 INVALID_INPUT` · `404` · `409 INVA
 
 #### I7. `POST /api/v1/admin/users/{userId}/password-reset-links` — Create a one-time reset link
 Flow in §3.5 B. **Admins only** (`access: "admin"`; a manager or a creator → `403 FORBIDDEN` `admin_only`, a manager with "Only an admin can do this."); the shared admin counter (120 / min). Body: `{}` (any field → `400 INVALID_INPUT`). Only for `active`/`suspended` users (suspended users can reset but still can't log in until reactivated); admin and manager accounts too (they may forget theirs). Any previous unused link for the user (also an emailed one) is deleted in the same transaction (one live link).
-Success `201` → `{ url, expiresAt }` (**shown once**; the token is stored only in `verification` and never returned again or logged). `url` = the app's own address (`BETTER_AUTH_URL`) + `/reset-password?token=<token>`; `expiresAt` = now + 1 hour. Audit `user.password_reset_link_created` (`actorId` = the admin, no token).
+Success `201` → `{ url, expiresAt }` (**shown once**; only the token's SHA-256 is stored in `verification`; the token is never returned again or logged). `url` = the app's own address (`BETTER_AUTH_URL`) + `/reset-password?token=<token>`; `expiresAt` = now + 1 hour. Audit `user.password_reset_link_created` (`actorId` = the admin, no token).
 Errors: `404` (missing user or a bad id) · `409 INVALID_STATE` (`deleting`: "This account is being deleted. Restore it first."; `self`: "Use Settings → Change password."; `changed`) · `400 INVALID_INPUT` · `403 FORBIDDEN` (`admin_only`, `origin_mismatch`).
 **As built (F35):** `apps/web/app/api/v1/admin/users/[userId]/password-reset-links/route.ts` + `createAdminResetLink` (`packages/db/src/password-reset.ts`). The Users panel's "Create reset link" (admins only, disabled on your own row and for a deleting account): a confirm step, then the link in a read-only box with Copy and "Expires at <time IST>"; closing the dialog forgets it.
 ```json

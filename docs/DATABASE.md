@@ -219,7 +219,7 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 | `_id` | ObjectId | The user's id. Used as `ownerId` everywhere else | Auto |
 | `name` | string, 1–80 | Display name from the sign-up form | Yes |
 | `email` | string, lowercased, ≤ 254 | Login email | Yes |
-| `emailVerified` | boolean | Better Auth field. Always `false` in V1 (no emails are sent; the allow-list replaces verification) | Auto |
+| `emailVerified` | boolean | Better Auth field. Always `false` in V1 (no verification emails; the allow-list replaces verification. F35's password-reset email doesn't change it) | Auto |
 | `image` | string \| null | Better Auth field. Not used in V1 | No |
 | `role` | `creator` \| `manager` \| `admin` | **F34** (founder 2026-12-02): `manager` and `admin` ("staff") can open `/admin`; a manager can use the invite list, users, suspend / reactivate / restore **creator** accounts and the API costs; only an `admin` changes roles. Set by an admin on the Users tab (I16; audit `user.role_changed` `{ from, to }`; never your own; promoting needs `status: active`) or by the ops command `npm run db -- make-admin <email> [--apply]` (the first admin and the emergency way; audit `user.made_admin`). Never through sign-up or any auth endpoint. A missing or unknown value reads as `creator`. Read on every request (no cookie cache), so a change counts from the user's next request. The last `active` admin can't close their account in the app (B3 `409 last_admin`; the ops `delete-account` warns and goes on). Not indexed (the users list is small and admin-only) | Auto |
 | `status` | `active` \| `suspended` \| `deleting` | Only `active` users can log in. `suspended` = an admin suspended the account (I6, F34; log in → `ACCOUNT_SUSPENDED`). `deleting` = account deletion in progress (API A-3) | Auto |
@@ -311,7 +311,7 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 ```js
 {
   _id: ObjectId("67331a009f1e4b2a7c0d0b01"),
-  identifier: "reset-password:x7Qp2sVb9LmN4cRt8wYz1aBcDeFgHiJk3LmNoPqRsTu",
+  identifier: "reset-password:Ue2v1Hq8m4ZQk0b9yTzXc7nJr5pLw3sAdFgH6iKoEuY",   // SHA-256 of the token, not the token
   value: "67330c1a9f1e4b2a7c0d1e01",
   expiresAt: ISODate("2026-11-12T08:00:00.000Z"),
   createdAt: ISODate("2026-11-12T07:00:00.000Z"),
@@ -323,14 +323,14 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 | Field | Type | Meaning | Req |
 |---|---|---|---|
 | `_id` (`id`) | ObjectId | Row id | Auto |
-| `identifier` | string | `reset-password:<token>`. The token is 32 random bytes in base64url (43 characters), only in this row, the email or the admin's one-time answer | Auto |
+| `identifier` | string | `reset-password:<SHA-256 of the token, base64url>` (review NICE 7). The token itself (32 random bytes, base64url, 43 characters) is only in the email or the admin's one-time answer, never stored | Auto |
 | `value` | string | The user's id (hex) the link belongs to, as Better Auth itself would store it | Auto |
 | `expiresAt` | date | Created + **1 hour** | Auto |
 | `createdAt`, `updatedAt` | date | Timestamps | Auto |
 | `via` | `email` \| `admin` | F35: where the link came from; only used for the `user.password_reset` audit entry | Auto |
 
-**Rules:** one live link per user (creating a new one, by email or by an admin, deletes the user's older reset rows in the same transaction); the row is deleted when used (A6 deletes it first, in its transaction); after 1 hour it's invalid. Only `active` or `suspended` accounts get or can use one; closing an account (B3) deletes its rows. The token is never logged or shown again (see Q15).
-**As built (F35):** written and read only by our code (`packages/db/src/password-reset.ts`), never by Better Auth (its own reset endpoints stay disabled). "Delete the older rows" filters by `value` + the `reset-password:` prefix without an index of its own: the collection holds at most one live row per user and expired rows delete themselves, so a scan is cheap. **No new index** (if the collection ever grows, add `{ value: 1 }` with the setup script; never by hand on the real database).
+**Rules:** one live link per user: an admin's new link deletes the user's older reset rows in the same transaction; an emailed link is inserted first and the older rows are deleted only **after the email was sent** (if sending fails, a Resend timeout too, only the new row is removed and the older link keeps working; review NICE 3). The row is deleted when used (A6 deletes it first, in its transaction); after 1 hour it's invalid. Only `active` or `suspended` accounts get or can use one: checked by a guarded write on the user inside the transaction (`status` in active/suspended, `updatedAt` set), so it conflicts with B3's status write (review NICE 4); closing an account (B3) also deletes its rows. The token is never stored, logged or shown again (see Q15).
+**As built (F35):** written and read only by our code (`packages/db/src/password-reset.ts`), never by Better Auth: only its own reset endpoints would read `reset-password:` rows, and they are disabled (our route handler serves A6/A7). Lookups hash the incoming token. No migration: F35 is the first feature that writes these rows. "Delete the older rows" filters by `value` + the `reset-password:` prefix without an index of its own: the collection holds at most one live row per user and expired rows delete themselves, so a scan is cheap. **No new index** (if the collection ever grows, add `{ value: 1 }` with the setup script; never by hand on the real database).
 
 **Indexes (required, created by us, see 4.1):** `identifier` (find a reset link); **TTL on `expiresAt`** with `expireAfterSeconds: 0` (expired links delete themselves). Created in phase A2 with the other Better Auth indexes, although the collection is first used in F35.
 
@@ -1150,7 +1150,7 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
   - Check again's 30-minute rule counts from `lastPublishSentAt`.
 
 #### 4.24 `notifications`
-**Purpose:** in-app messages for the bell and the banners on your next visit ("Your video is ready", "Post published", "Instagram needs reconnecting"). V1 sends no emails, so this is how ByteReel tells you things.
+**Purpose:** in-app messages for the bell and the banners on your next visit ("Your video is ready", "Post published", "Instagram needs reconnecting"). V1 sends no notification emails (the only email is F35's password reset), so this is how ByteReel tells you things.
 
 ```js
 {
@@ -1326,7 +1326,7 @@ Source: the `Notification` shape in API.md §11.3 (+ `ownerId` and `schemaVersio
 
 ### 6.1 Passwords
 - Hashed by Better Auth with **scrypt** (a slow, one-way scramble) and stored in `account.password`. You'll see a long random-looking string in Atlas; that's the expected result (F08 checks it).
-- Nobody can read a password back, including admins. A forgotten password is replaced via an admin's one-time reset link (`verification`, 4.4).
+- Nobody can read a password back, including admins. A forgotten password is replaced via a one-time reset link (`verification`, 4.4): "Forgot your password?" emails one (F35), or an admin creates one as a backup.
 - Passwords are never logged or returned by any endpoint. Rules: 8–128 characters.
 
 ### 6.2 Instagram tokens (encrypted)
@@ -1429,7 +1429,7 @@ The checks (is this still the current version? is the job slot free? quota left?
 | 16 | Suspend a user (admin) | I6 · F34 | user `suspended` + all sessions deleted + jobs asked to stop + `scheduled`/`publish_failed` posts → `approval_invalidated`. **As built (F34):** refused while a post is `publishing`/`outcome_unknown` (checked inside); the status write is conditional (`active` → `suspended`) so it conflicts with H2's write on the user; the waiting publish jobs → `cancelled` (+ `job.cancelled` after the commit); `invalidatedReason: account_suspended` + notification; audit `user.suspended` with the reason. Reactivate (`active`, lock cleared, audit) and make-admin (role + audit) are one transaction each | A suspended user still logged in, or their post still publishing |
 | 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted (+ F35: open reset links deleted) + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days). **As built (F33):** refused while a post is `publishing`/`outcome_unknown` (checked inside); also the waiting publish jobs → `cancelled`, projects on their publish step → `video_ready`, audit, and the Idempotency-Key answer saved inside | A half-deleted account that can still log in or post |
 | 18a | **Set a new password with a reset link** | A6 · F35 | reset row deleted (one-time) + the account checked (`active`/`suspended`) + `account.password` set + **every** session of the user deleted + `failedLoginCount = 0`, `lockedUntil = null` + audit `user.password_reset { via }` | A used link that works again, a new password while old sessions stay logged in, or a reset that leaves the account locked |
-| 18b | **Create a reset link** | A7, I7 · F35 | the user's older reset rows deleted + the new row inserted (+ audit `user.password_reset_link_created` for I7), the status re-checked inside | Two live links for one user |
+| 18b | **Create a reset link** | A7, I7 · F35 | the guarded user write (`active`/`suspended`, `updatedAt`) + the new row inserted; I7 also deletes the older rows + audit `user.password_reset_link_created` in the same transaction; A7 deletes the older rows only after the email was sent (review NICE 3) | A link for an account being deleted, or two live links for one user |
 | 18 | **A job finishes** (the last step of every background job, and the stuck-job sweeper) | Inngest functions · F15 onwards | job final state (`succeeded`/`failed`/`needs_input`/`cancelled`) + project state + clear `activeJobId` + project pointers (e.g. `currentPlanVersionId`, `currentRenderId`) + notification. A short transaction: only these few writes | A finished job while the project still shows "working" forever, or a new video the project doesn't point to |
 
 ### 7.3 Other safety tools (no transaction needed)
@@ -1657,7 +1657,7 @@ These were the gaps and contradictions in the source documents. **Decided 2026-1
 | Q12 | Are G3 (connect Instagram) and J1 (Meta deauthorize) transactions? | **Decided 2026-11-13.** Yes, both (§7.2 rows 13 and 15) |
 | Q13 | `rateLimits` name and method | **Decided 2026-11-13.** Our own `rateLimits` collection with **fixed windows** for **all** limits, including login and sign-up. Better Auth's built-in limiter is **off** (it counts in server memory, useless on serverless). ARCHITECTURE §21.2 ("token bucket") fixed |
 | Q14 | `allowlist.invitedBy` for your own email in F07 | **Decided 2026-11-13.** `invitedBy: null`, `note: "added by setup command"` |
-| Q15 | Reset tokens are plain text in `verification.identifier` for up to 1 hour | **Decided 2026-11-13.** Accepted for the beta: links are one-time, last 1 hour, and only admins create them; the TTL index deletes expired ones. Same caution as the plain-text **session tokens** (4.2): database read access must be protected. Revisit at public launch |
+| Q15 | Reset tokens in `verification.identifier` | **Decided 2026-11-13, changed in F35 (2026-12-02).** Since F35 anyone can trigger a reset link by email (A7), so the token is no longer stored: `identifier` holds only its **SHA-256** (base64url), and lookups hash the incoming token. Links are one-time and last 1 hour; the TTL index deletes expired ones. (Session tokens, 4.2, are still plain text: database read access must be protected.) |
 | Q16 | `healthchecks` after F06 | **Decided 2026-11-13.** Dropped at the end of F06 (after you've seen the test record in Atlas). Later health checks use `db.command({ ping: 1 })`, which writes nothing |
 | Q17 | Better Auth housekeeping fields | **Decided 2026-11-13.** Filled in from Better Auth's documented core schema (4.1–4.4). **Confirmed in F08 (2026-11-13, Better Auth 1.7.14):** the fields match 4.1–4.3 (only difference: `user.image` is missing rather than `null`); `userId` is an **ObjectId** in `session` and `account`; `accountId` is a string; the adapter creates no indexes, ours are the only ones |
 

@@ -2594,7 +2594,7 @@ paths:
       description: >-
         I7 (F35). ADMINS ONLY (a manager or a creator - 403 admin_only). Returns the URL once (the app's own address +
         /reset-password?token=..., valid 1 hour); any older unused link of the user (also an emailed one) is deleted.
-        The token is stored only in Better Auth's verification collection and never logged. Audit
+        Only the token's SHA-256 is stored (Better Auth's verification collection); the token is never logged. Audit
         user.password_reset_link_created. 409 INVALID_STATE - deleting (deleting users), self (your own account - use
         Settings, Change password), changed.
       tags: [Admin]
