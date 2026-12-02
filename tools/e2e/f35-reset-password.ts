@@ -107,7 +107,7 @@ const requestReset = (email: string, at = base) => send(at, "", "POST", "/api/au
 const resetWith = (token: string, password: string) => send(base, "", "POST", "/api/auth/reset-password", { token, newPassword: password });
 
 /** TEST DATABASE ONLY: the short-window counters (sign-up / log in / reset share the off-Vercel IP counter). Never the daily one. */
-const clearLimits = () => db.collection<{ _id: string }>("rateLimits").deleteMany({ _id: { $regex: "^(signup-ip|signin-ip|signin-email|reset-email-ip|reset-email-email|reset-password-ip|admin|me-update|delete-account|v1-read-user):" } });
+const clearLimits = () => db.collection<{ _id: string }>("rateLimits").deleteMany({ _id: { $regex: "^(signup-ip|signin-ip|signin-email|reset-email-ip|reset-email-email-24h|reset-password-ip|admin|me-update|delete-account|v1-read-user):" } });
 const dayCounter = async () => ((await db.collection<{ _id: string; count: number }>("rateLimits").findOne({ _id: resetEmailDay(new Date()).key }))?.count ?? 0);
 
 type Tester = { cookie: string; id: ObjectId; email: string; password: string };
@@ -345,8 +345,13 @@ async function main(): Promise<void> {
   const perEmail = [];
   for (let i = 0; i < 4; i++) perEmail.push(await requestReset(target));
   check(
-    "per email: 3 per hour, the 4th → 429 TOO_MANY_ATTEMPTS 'Too many reset requests. Please wait an hour and try again.' + Retry-After",
-    perEmail.slice(0, 3).every((r) => r.status === 200) && perEmail[3]!.status === 429 && perEmail[3]!.json.code === "TOO_MANY_ATTEMPTS" && perEmail[3]!.json.message === "Too many reset requests. Please wait an hour and try again." && Number(perEmail[3]!.headers.get("retry-after")) > 0,
+    "per email (default): 3 per 24 hours, the 4th → 429 TOO_MANY_ATTEMPTS 'Too many reset requests for this email. Please try again tomorrow.' + Retry-After; a 24-hour counter",
+    perEmail.slice(0, 3).every((r) => r.status === 200) &&
+      perEmail[3]!.status === 429 &&
+      perEmail[3]!.json.code === "TOO_MANY_ATTEMPTS" &&
+      perEmail[3]!.json.message === "Too many reset requests for this email. Please try again tomorrow." &&
+      Number(perEmail[3]!.headers.get("retry-after")) > 3600 &&
+      (await db.collection<{ _id: string; count: number }>("rateLimits").countDocuments({ _id: { $regex: "^reset-email-email-24h:" }, count: 4 })) === 1,
     perEmail.map((r) => r.status).join(","),
   );
   await clearLimits();
@@ -372,6 +377,79 @@ async function main(): Promise<void> {
   );
   await db.collection<{ _id: string }>("rateLimits").deleteOne({ _id: key });
 
+  // ---------- Admin → Settings: the email limits (founder 2026-12-02) ----------
+  await clearLimits();
+  const settingsPath = "/api/v1/admin/settings";
+  const mGet = await send(base, m.cookie, "GET", settingsPath);
+  const mPut = await send(base, m.cookie, "PUT", settingsPath, { expectedVersion: 0, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 } });
+  check("I11/I12: a manager → 403 admin_only (read and save)", mGet.status === 403 && mGet.json.error?.details?.reason === "admin_only" && mPut.status === 403 && mPut.json.error?.details?.reason === "admin_only", `${mGet.status} ${mPut.status}`);
+  const s0 = await send(base, admin.cookie, "GET", settingsPath);
+  check(
+    "I11 (admin): never saved → version 0 with the defaults (3 per address per 24 h, 50 per day) and today's count",
+    s0.status === 200 && s0.json.version === 0 && s0.json.emails?.resetPerAddressPer24h === 3 && s0.json.emails?.resetPerDayApp === 50 && s0.json.resetEmailsToday?.sent === (await dayCounter()),
+    JSON.stringify(s0.json.emails),
+  );
+  const badRange = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 0, emails: { resetPerAddressPer24h: 11, resetPerDayApp: 101 } });
+  check(
+    "I12 out of range → 400 INVALID_INPUT with both fields; nothing saved",
+    badRange.status === 400 && JSON.stringify(badRange.json.error?.details?.issues ?? []).includes("emails.resetPerAddressPer24h") && JSON.stringify(badRange.json.error?.details?.issues ?? []).includes("emails.resetPerDayApp") && (await db.collection("settings").countDocuments({})) === 0,
+    String(badRange.status),
+  );
+  const s1 = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 0, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 } });
+  const settingsAudit = await audits({ action: "settings.updated" });
+  check(
+    "I12 (admin): both values saved → version 1; audit settings.updated { from, to } with the admin as actor",
+    s1.status === 200 && s1.json.version === 1 && s1.json.emails?.resetPerAddressPer24h === 5 && s1.json.emails?.resetPerDayApp === 20 && settingsAudit.length === 1 && String(settingsAudit[0]?.actorId) === admin.id.toHexString() && JSON.stringify(settingsAudit[0]?.data) === JSON.stringify({ from: { emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } }, to: { emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 } } }),
+    String(s1.status),
+  );
+  const stale = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 0, emails: { resetPerAddressPer24h: 4, resetPerDayApp: 20 } });
+  check(
+    "I12 with an old version → 409 STALE_VERSION 'Settings were changed by someone else. Reload and try again.' (expected 0, current 1); nothing changed",
+    stale.status === 409 && stale.json.error?.code === "STALE_VERSION" && stale.json.error?.message === "Settings were changed by someone else. Reload and try again." && stale.json.error?.details?.currentVersion === 1 && (await send(base, admin.cookie, "GET", settingsPath)).json.emails?.resetPerAddressPer24h === 5,
+    String(stale.status),
+  );
+  await clearLimits();
+  const five = `five-${tag}@example.com`;
+  const perFive = [];
+  for (let i = 0; i < 6; i++) perFive.push(await requestReset(five));
+  check("the new per-address limit applies at once: 5 per 24 hours, the 6th → 429", perFive.slice(0, 5).every((r) => r.status === 200) && perFive[5]!.status === 429 && perFive[5]!.json.code === "TOO_MANY_ATTEMPTS", perFive.map((r) => r.status).join(","));
+  await db.collection<{ _id: string; count: number }>("rateLimits").updateOne({ _id: key }, { $set: { count: 19 } }, { upsert: true });
+  const place20 = await emailLinkFor(c);
+  await clearLimits();
+  const over20 = await requestReset(c.email);
+  check("the daily cap at the new value (20): at 19 a known email is sent (count 20), then 429 RESET_EMAIL_DAILY_LIMIT", place20 !== null && (await dayCounter()) === 20 && over20.status === 429 && over20.json.code === "RESET_EMAIL_DAILY_LIMIT", String(over20.status));
+  const s2 = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 1, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 10 } });
+  await clearLimits();
+  const lowered = await requestReset(`lowered-${tag}@example.com`);
+  check("lowered below today's count (10 < 20): no more emails today → 429 RESET_EMAIL_DAILY_LIMIT", s2.status === 200 && s2.json.version === 2 && lowered.status === 429 && lowered.json.code === "RESET_EMAIL_DAILY_LIMIT", `${s2.status} ${lowered.status}`);
+  const s3 = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 2, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 0 } });
+  await clearLimits();
+  const offKnown = await requestReset(c.email);
+  const offUnknown = await requestReset(`switched-off-${tag}@example.com`);
+  const offForgot = await page("/forgot-password");
+  check(
+    `0 switches reset by email off: 503 EMAIL_RESET_OFF "Password reset by email is switched off for now. Contact us at ${SITE.contactEmail}." for every email; the page says so, no form`,
+    s3.status === 200 &&
+      [offKnown, offUnknown].every((r) => r.status === 503 && r.json.code === "EMAIL_RESET_OFF" && r.json.message === `Password reset by email is switched off for now. Contact us at ${SITE.contactEmail}.`) &&
+      offKnown.text === offUnknown.text &&
+      offForgot.html.includes("Password reset by email is switched off for now.") &&
+      !offForgot.html.includes("Send reset link"),
+    `${offKnown.status} ${offUnknown.status}`,
+  );
+  const s4 = await send(base, admin.cookie, "PUT", settingsPath, { expectedVersion: 3, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 } });
+  await db.collection<{ _id: string }>("rateLimits").deleteOne({ _id: key });
+  check("back to the defaults (3, 50): version 4; four settings.updated audit entries", s4.status === 200 && s4.json.version === 4 && (await audits({ action: "settings.updated" })).length === 4);
+
+  // ---------- the Privacy page (founder OK 2026-12-02) ----------
+  const privacy = await page("/privacy");
+  check(
+    "/privacy: the Resend bullet after ElevenLabs, updated 2 December 2026",
+    privacy.html.includes("<strong>Resend</strong> (email): your email address and a one-time link to set a new password, only when you ask to reset your password.") &&
+      privacy.html.indexOf("<strong>ElevenLabs</strong>") < privacy.html.indexOf("<strong>Resend</strong>") &&
+      privacy.html.indexOf("<strong>Resend</strong>") < privacy.html.indexOf("<strong>Cloudflare R2</strong>") &&
+      privacy.html.includes("2 December 2026"),
+  );
+
   // ---------- not switched on (the second server) ----------
   const off = await requestReset(c.email, offBase);
   const offPage = await page("/forgot-password", offBase);
@@ -385,8 +463,10 @@ async function main(): Promise<void> {
   try {
     await browserChecks(c, admin, m);
   } finally {
-    // Later suites on the same test database (e.g. F34's "the last active admin") must not see extra staff.
+    // Later suites on the same test database (e.g. F34's "the last active admin") must not see extra staff,
+    // and must find the default settings.
     await db.collection("user").updateMany({ _id: { $in: [admin.id, m.id] } }, { $set: { role: "creator" } });
+    await db.collection<{ _id: string }>("settings").deleteMany({});
   }
   console.log(`\n${passes} passed, ${failures} failed`);
 }
@@ -397,7 +477,8 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     const p = await browser.newPage({ context: () => null, logLevel: "error", indent: false, pageIndex: 0, onBrowserLog: null, onLog: () => undefined });
     await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
     const cdp = p._client() as unknown as { send: (method: string, params?: Record<string, unknown>) => Promise<unknown> };
-    const js = (expr: string) => p.evaluate(`(() => { try { return ${expr}; } catch { return null; } })()`) as Promise<unknown>;
+    // A read during a navigation ("Execution context was destroyed") counts as "not yet": `until` tries again.
+    const js = (expr: string) => (p.evaluate(`(() => { try { return ${expr}; } catch { return null; } })()`) as Promise<unknown>).catch(() => null);
     const until = async (expr: string, ms = 15_000): Promise<unknown> => {
       const end = Date.now() + ms;
       for (;;) {
@@ -524,6 +605,53 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await as(m);
     const mOpen = await openUser(c.email);
     check("UI (manager): no Password section / Create reset link (admins only); the 'link is open' note is still shown", mOpen && (await js(`!document.querySelector('[data-testid="user-reset"]') && !document.querySelector('[data-testid="reset-open"]') && !!document.querySelector('[data-testid="reset-link-open"]')`)) === true);
+    const tabsAsManager = await js(`[...document.querySelectorAll('nav[aria-label="Admin sections"] a')].map((a) => a.textContent).join("|")`);
+    await p.goto({ url: `${base}/admin?tab=settings`, timeout: 30_000 });
+    const managerLanded = await until(`location.search === "?tab=invites" && !document.querySelector('[data-testid="settings-form"]')`);
+    check("UI (manager): no Settings tab; /admin?tab=settings sends a manager to the Invite list", tabsAsManager === "Invite list|Users|API costs" && managerLanded === true, String(tabsAsManager));
+
+    // Admin → Settings.
+    await as(admin);
+    await p.goto({ url: `${base}/admin?tab=settings`, timeout: 30_000 });
+    const form = await until(`!!document.querySelector('[data-testid="settings-form"]') && document.querySelector('nav[aria-label="Admin sections"] a[aria-current="page"]')?.textContent === "Settings"`);
+    const labels = String(await js(`[...document.querySelectorAll('[data-testid="settings-form"] label')].map((l) => l.textContent).join("|")`));
+    const sentLine = await js(`document.querySelector('[data-testid="settings-sent-today"]')?.textContent`);
+    check(
+      "UI (admin): the Settings tab: 'Password reset emails', the two labelled fields with their ranges, 'Sent today: N of 50 (India day).'",
+      form === true &&
+        labels === "Reset emails per email address, per 24 hours (1–10)|Reset emails per day for the whole app (0–100; 0 switches reset by email off; 100 is Resend's free daily limit)" &&
+        typeof sentLine === "string" &&
+        /^Sent today: \d+ of 50 \(India day\)\.$/.test(sentLine) &&
+        (await js(`document.getElementById("settings-resetPerAddressPer24h").value`)) === "3",
+      String(sentLine),
+    );
+    const setField = async (id: string, value: string) => {
+      await js(`(() => { const el = document.getElementById(${JSON.stringify(id)}); el.focus(); el.select(); return true; })()`);
+      await cdp.send("Input.insertText", { text: value });
+    };
+    await setField("settings-resetPerAddressPer24h", "11");
+    await js(`(() => { document.querySelector('[data-testid="settings-save"]').click(); return true; })()`);
+    const settingsError = await until(`document.querySelector('[data-testid="settings-resetPerAddressPer24h-error"]')?.textContent`);
+    check("UI (admin): 11 → 'Enter a whole number from 1 to 10.' under the field (focused), nothing saved", settingsError === "Enter a whole number from 1 to 10." && (await js(`document.activeElement?.id`)) === "settings-resetPerAddressPer24h" && (await db.collection("settings").findOne({}))?.version === 4, String(settingsError));
+    await setField("settings-resetPerAddressPer24h", "4");
+    await js(`(() => { document.querySelector('[data-testid="settings-save"]').click(); return true; })()`);
+    const saved = await until(`${testid} === "settings-done" ? document.activeElement.textContent : null`);
+    check("UI (admin): Save → 'Saved.' (focused); version 5 with 4 per address", saved === "Saved." && (await db.collection("settings").findOne({}))?.emails?.resetPerAddressPer24h === 4, String(saved));
+    // Another admin (here: the API with the same account) saves meanwhile → the page's version is old.
+    await send(base, admin.cookie, "PUT", "/api/v1/admin/settings", { expectedVersion: 5, emails: { resetPerAddressPer24h: 6, resetPerDayApp: 50 } });
+    await setField("settings-resetPerDayApp", "40");
+    await js(`(() => { document.querySelector('[data-testid="settings-save"]').click(); return true; })()`);
+    const staleText = await until(`document.querySelector('[data-testid="settings-problem"]')?.textContent`);
+    await js(`(() => { document.querySelector('[data-testid="settings-reload"]').click(); return true; })()`);
+    const reloaded = await until(`document.getElementById("settings-resetPerAddressPer24h").value === "6" && document.getElementById("settings-resetPerDayApp").value === "50"`);
+    check(
+      "UI (admin): saving over another admin's change → 'Settings were changed by someone else. Reload and try again.' + Reload settings, which shows the saved values",
+      typeof staleText === "string" && staleText.includes("Settings were changed by someone else. Reload and try again.") && reloaded === true && (await db.collection("settings").findOne({}))?.emails?.resetPerDayApp === 50,
+      String(staleText),
+    );
+    await p.setViewport({ width: 360, height: 760, deviceScaleFactor: 1 });
+    check("UI (admin): phone width (360 px): the Settings tab has no sideways scroll", (await js(noSideways)) === true);
+    await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
 
     // Email not switched on: the page itself.
     await as(null);
