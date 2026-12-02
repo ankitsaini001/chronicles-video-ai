@@ -26,11 +26,11 @@ The 'ByteReel — Settings' screen.
   - Also cancel the user's open posts (`scheduled` / `publish_failed`) in the same transaction (`cancelOpenPosts` per project, or `invalidateOpenPosts`).
 
 ## Not in this feature
-- The admin restore button (F34: until then the ops command below). Changing the time zone (shown read-only).
+- The admin restore button (built in F34: `/admin` → Users → Restore; the ops command below still works). Changing the time zone (shown read-only).
 
 ## Founder decisions (2026-11-29)
 1. The day-30 erase runs from the existing daily Inngest job (F32's, 10:30 IST), now shown as **"Daily maintenance"** (still ONE function, id unchanged). Capped at 50 erases per run (with at most 900 token renewals: under Inngest's 1,000 steps).
-2. Restore before F34 with `npm run db -- restore-account <email> [--apply]`; for the founder's own real test `npm run db -- erase-account-now <email> [--apply]`. Both dry runs by default.
+2. Restore before F34 with `npm run db -- restore-account <email> [--apply]` (since F34 also `/admin` → Users → Restore); for the founder's own real test `npm run db -- erase-account-now <email> [--apply]`. Both dry runs by default.
 3. Time zone shown read-only as "India time (IST)". **Built choice:** B2 does NOT accept `timezone` (it is refused like any unknown field), so the usage resets and schedule times can never disagree with what the page says.
 4. Language: only the English chip + "Hindi and Hinglish are coming soon." (both built from `ENABLED_LANGUAGES`).
 5. Deletion wording as in the design.

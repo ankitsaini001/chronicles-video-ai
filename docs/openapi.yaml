@@ -2257,7 +2257,7 @@ paths:
     post:
       operationId: adminAddAllowlistEntry
       summary: Add an email to the allow-list
-      description: I2. Email is lowercased. 409 ALREADY_EXISTS for duplicates.
+      description: I2. Email is lowercased; note trimmed (≤ 200). invitedBy = the admin. One transaction with the audit entry allowlist.added (no email in it). 409 ALREADY_EXISTS for duplicates. As built F34.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2289,7 +2289,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
-                error: { code: ALREADY_EXISTS, message: This email is already on the allow-list., requestId: req_01JCXM5K5L6M }
+                error: { code: ALREADY_EXISTS, message: This email is already on the invite list., requestId: req_01JCXM5K5L6M }
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -2302,7 +2302,7 @@ paths:
     delete:
       operationId: adminRemoveAllowlistEntry
       summary: Remove an email from the allow-list
-      description: I3. Removes future sign-up rights only; existing accounts are not affected.
+      description: I3. Removes future sign-up rights only; existing accounts are not affected. One transaction with the audit entry allowlist.removed. 404 for a missing entry or a bad id.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2334,7 +2334,7 @@ paths:
     get:
       operationId: adminListUsers
       summary: List users
-      description: I4. Filters q (name/email prefix) and status. Sorted by createdAt desc.
+      description: I4. Filters q (email prefix, or name prefix case-insensitive) and status. Sorted by createdAt desc. Cost this month in India time (paid now and on paid plans).
       tags: [Admin]
       security:
         - adminSession: []
@@ -2361,7 +2361,7 @@ paths:
                 $ref: '#/components/schemas/AdminUserPage'
               example:
                 items:
-                  - { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, instagramUsername: physics.with.ananya }
+                  - { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, costThisMonth: { paidNowInr: 41.5, onPaidPlansInr: 63.2, unpricedCalls: 0 }, instagramUsername: physics.with.ananya }
                 nextCursor: null
         '400':
           $ref: '#/components/responses/InvalidInput'
@@ -2379,7 +2379,7 @@ paths:
     get:
       operationId: adminGetUser
       summary: User detail with usage
-      description: I5. Includes usage, failedLoginCount and the last 10 jobs (metadata only).
+      description: I5. Includes usage, failedLoginCount, the last 10 jobs (metadata only, AdminJobSummary), the pending deletion (days left to restore) and the latest suspension reason.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2390,7 +2390,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminUserDetail'
-              example: { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, instagramUsername: physics.with.ananya, failedLoginCount: 0, usage: { videosToday: { used: 1, limit: 3, resetsAt: '2026-11-12T18:30:00.000Z' }, projectsToday: { used: 2, limit: 5, resetsAt: '2026-11-12T18:30:00.000Z' }, voiceCharactersThisMonth: { used: 1180, limit: 3000, resetsAt: '2026-11-30T18:30:00.000Z' } }, recentJobs: [] }
+              example: { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, costThisMonth: { paidNowInr: 41.5, onPaidPlansInr: 63.2, unpricedCalls: 0 }, instagramUsername: physics.with.ananya, failedLoginCount: 0, usage: { videosToday: { used: 1, limit: 3, resetsAt: '2026-11-12T18:30:00.000Z' }, projectsToday: { used: 2, limit: 5, resetsAt: '2026-11-12T18:30:00.000Z' }, voiceCharactersThisMonth: { used: 1180, limit: 3000, resetsAt: '2026-11-30T18:30:00.000Z' } }, recentJobs: [ { id: 67330d5f9f1e4b2a7c0d3c01, projectId: 67330d5e9f1e4b2a7c0d2a10, projectTitle: How rainbows form, type: generate, state: succeeded, attempt: 1, errorCode: null, createdAt: '2026-11-12T05:00:00.000Z', finishedAt: '2026-11-12T05:04:10.000Z' } ], deletion: null, suspension: null }
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -2404,7 +2404,7 @@ paths:
     patch:
       operationId: adminUpdateUserStatus
       summary: Suspend or reactivate a user
-      description: I6. Suspending deletes all sessions, cancels active jobs and invalidates scheduled and publish_failed posts; reason required. Not allowed on yourself or a deleting user (409 INVALID_STATE).
+      description: I6 (as built F34). suspended (reason 1–200 required) on an active user, ONE transaction - every session deleted, queued/running jobs asked to stop, scheduled and publish_failed posts approval_invalidated (account_suspended) with their waiting publish jobs cancelled, audit user.suspended; refused 409 post_publishing while a post is publishing. active on a suspended user reactivates (login lock cleared, audit user.reactivated); on a deleting user before eraseAfter restores it (the F33 restore, audit account.restored via admin), after it 409 erase_due. Same status again - 200 unchanged. Never yourself (409 self); suspending a deleting user 409 deleting.
       tags: [Admin]
       security:
         - adminSession: []
@@ -2434,7 +2434,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: INVALID_STATE (self or deleting).
+          description: INVALID_STATE (details.reason self, deleting, post_publishing, erase_due, changed).
           content:
             application/json:
               schema:
@@ -2744,6 +2744,115 @@ paths:
                 error: { code: STALE_VERSION, message: Settings were changed by someone else. Reload and try again., details: { expectedVersion: 3, currentVersion: 4 }, requestId: req_01JCXM6R5S6T }
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+
+  /api/v1/admin/costs:
+    get:
+      operationId: adminCostSummary
+      summary: API costs per service for a period
+      description: I13 (F34, read only). One entry per service (gemini with byOperation plan/revise/brainstorm/caption, elevenlabs, meta, vercel-sandbox = video rendering) with calls, failed calls, units, paid now and on paid plans; totals with videos made and the cost per video. Rows of erased accounts count too. Rate limit 120/min.
+      tags: [Admin]
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: '#/components/parameters/CostPeriod'
+      responses:
+        '200':
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostSummary'
+              example:
+                period: { key: '2026-11', label: Nov 2026, from: '2026-10-31T18:30:00.000Z', to: '2026-11-30T18:30:00.000Z' }
+                priceList: { checkedOn: '2026-12-02', usdToInr: 92.05, elevenLabsPlan: Starter }
+                providers:
+                  - { provider: gemini, calls: 61, failedCalls: 2, units: { promptTokens: 512000, outputTokens: 148000, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 86.44, unpricedCalls: 0, byOperation: [ { operation: plan, calls: 30, failedCalls: 1, units: { promptTokens: 400000, outputTokens: 120000, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 69.04, unpricedCalls: 0 } ] }
+                  - { provider: elevenlabs, calls: 118, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 19650, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 361.76, unpricedCalls: 0, byOperation: [] }
+                  - { provider: meta, calls: 0, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0, byOperation: [] }
+                  - { provider: vercel-sandbox, calls: 0, failedCalls: 0, units: { promptTokens: 0, outputTokens: 0, characters: 0, renderSeconds: 0 }, paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0, byOperation: [] }
+                totals: { calls: 179, failedCalls: 2, paidNowInr: 0, onPaidPlansInr: 448.2, unpricedCalls: 0, videos: 21, perVideo: { paidNowInr: 0, onPaidPlansInr: 21.34 } }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminOnly'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/admin/costs/users:
+    get:
+      operationId: adminCostPerUser
+      summary: API costs per user for a period
+      description: I14 (F34, read only). Videos made, Gemini, voice and total (paid now and on paid plans) and the cost per video, sorted by the total on paid plans (biggest first), at most 200 rows. Erased accounts are one row with userId null (Deleted user).
+      tags: [Admin]
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: '#/components/parameters/CostPeriod'
+      responses:
+        '200':
+          description: The rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CostPerUser'
+              example:
+                period: { key: month, label: This month (Dec 2026), from: '2026-11-30T18:30:00.000Z', to: '2026-12-31T18:30:00.000Z' }
+                items:
+                  - { userId: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, deleted: false, videos: 2, gemini: { paidNowInr: 0, onPaidPlansInr: 8.1, unpricedCalls: 0 }, voice: { paidNowInr: 0, onPaidPlansInr: 36.82, unpricedCalls: 0 }, total: { paidNowInr: 0, onPaidPlansInr: 44.92, unpricedCalls: 0 }, perVideo: { paidNowInr: 0, onPaidPlansInr: 22.46 } }
+                  - { userId: null, name: null, email: null, deleted: true, videos: 0, gemini: { paidNowInr: 0, onPaidPlansInr: 4.83, unpricedCalls: 0 }, voice: { paidNowInr: 0, onPaidPlansInr: 0, unpricedCalls: 0 }, total: { paidNowInr: 0, onPaidPlansInr: 4.83, unpricedCalls: 0 }, perVideo: null }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminOnly'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/admin/costs/calls:
+    get:
+      operationId: adminCostCallLog
+      summary: One service's call log
+      description: I15 (F34, read only). Newest first (at desc), cursor pages. Metadata only - never what a creator typed. user null = an erased account; onPaidPlansInr null = price unknown.
+      tags: [Admin]
+      security:
+        - adminSession: []
+      parameters:
+        - name: provider
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [gemini, elevenlabs, meta, vercel-sandbox]
+        - $ref: '#/components/parameters/CostPeriod'
+        - $ref: '#/components/parameters/AdminLimit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of calls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CallLogPage'
+              example:
+                period: { key: today, label: Today, from: '2026-12-01T18:30:00.000Z', to: '2026-12-02T09:00:00.000Z' }
+                items:
+                  - { id: 673310019f1e4b2a7c0d9101, at: '2026-12-02T05:40:20.000Z', user: { id: 67330c1a9f1e4b2a7c0d1e01, email: ananya.iyer@example.in }, operation: plan, model: gemini-3.6-flash, units: { promptTokens: 11200, outputTokens: 2900, characters: 0, renderSeconds: 0 }, status: final, outcome: ok, errorCode: null, latencyMs: 34120, paidNowInr: 0, onPaidPlansInr: 1.77 }
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/AdminOnly'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3997,7 +4106,9 @@ components:
           type: [string, 'null']
           maxLength: 200
         invitedBy:
-          $ref: '#/components/schemas/ObjectId'
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{24}$'
+          description: The admin who added it; null for entries added by the setup command.
         createdAt:
           $ref: '#/components/schemas/Timestamp'
         signedUpUserId:
@@ -4005,7 +4116,7 @@ components:
           pattern: '^[0-9a-f]{24}$'
     AdminUser:
       type: object
-      required: [id, name, email, role, status, createdAt, lastLoginAt, lockedUntil, projectCount, videosThisMonth, estCostInrThisMonth, instagramUsername]
+      required: [id, name, email, role, status, createdAt, lastLoginAt, lockedUntil, projectCount, videosThisMonth, estCostInrThisMonth, costThisMonth, instagramUsername]
       properties:
         id:
           $ref: '#/components/schemas/ObjectId'
@@ -4033,8 +4144,50 @@ components:
         estCostInrThisMonth:
           type: number
           minimum: 0
+          description: Paid now this IST month (the stored estimates; equals costThisMonth.paidNowInr).
+        costThisMonth:
+          $ref: '#/components/schemas/CostAmounts'
         instagramUsername:
           type: [string, 'null']
+    CostAmounts:
+      type: object
+      description: F34. Rupees, rounded to the paisa. unpricedCalls = calls whose model has no price in the price list ("price unknown"), not counted in onPaidPlansInr.
+      required: [paidNowInr, onPaidPlansInr, unpricedCalls]
+      properties:
+        paidNowInr:
+          type: number
+          description: The stored providerUsage.estCostInr (what we actually pay; 0 on free plans).
+        onPaidPlansInr:
+          type: number
+          description: The stored units priced with packages/db/src/price-list.ts when read.
+        unpricedCalls:
+          type: integer
+          minimum: 0
+    AdminJobSummary:
+      type: object
+      description: F34 I5. A job as metadata only (no job messages, no plan text).
+      required: [id, projectId, projectTitle, type, state, attempt, errorCode, createdAt, finishedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/ObjectId'
+        projectId:
+          $ref: '#/components/schemas/ObjectId'
+        projectTitle:
+          type: [string, 'null']
+        type:
+          type: string
+          enum: [plan, revise, generate, caption, publish]
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed, needs_input, cancelled]
+        attempt:
+          type: integer
+        errorCode:
+          type: [string, 'null']
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        finishedAt:
+          $ref: '#/components/schemas/NullableTimestamp'
     AdminJob:
       allOf:
         - $ref: '#/components/schemas/Job'
@@ -4053,7 +4206,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/AdminUser'
         - type: object
-          required: [usage, recentJobs, failedLoginCount]
+          required: [usage, recentJobs, failedLoginCount, deletion, suspension]
           properties:
             usage:
               $ref: '#/components/schemas/UsageSet'
@@ -4061,10 +4214,37 @@ components:
               type: array
               maxItems: 10
               items:
-                $ref: '#/components/schemas/AdminJob'
+                $ref: '#/components/schemas/AdminJobSummary'
             failedLoginCount:
               type: integer
               minimum: 0
+            deletion:
+              description: deleting accounts - the pending request; canRestore while before eraseAfter.
+              oneOf:
+                - type: 'null'
+                - type: object
+                  required: [requestedAt, eraseAfter, daysLeft, canRestore]
+                  properties:
+                    requestedAt:
+                      $ref: '#/components/schemas/Timestamp'
+                    eraseAfter:
+                      $ref: '#/components/schemas/Timestamp'
+                    daysLeft:
+                      type: integer
+                      minimum: 0
+                    canRestore:
+                      type: boolean
+            suspension:
+              description: suspended accounts - the latest user.suspended audit entry.
+              oneOf:
+                - type: 'null'
+                - type: object
+                  required: [reason, at]
+                  properties:
+                    reason:
+                      type: string
+                    at:
+                      $ref: '#/components/schemas/Timestamp'
     UsageUnits:
       type: object
       required: [promptTokens, outputTokens, characters, renderSeconds]
@@ -4650,19 +4830,20 @@ components:
           format: email
           maxLength: 254
         note:
-          type: string
+          type: [string, 'null']
           maxLength: 200
     UpdateUserStatusRequest:
       type: object
       additionalProperties: false
       required: [status]
-      description: reason is required when status = suspended.
+      description: reason is required (not blank) when status = suspended.
       properties:
         status:
           type: string
           enum: [active, suspended]
         reason:
           type: string
+          minLength: 1
           maxLength: 200
     UpdateSettingsRequest:
       allOf:
@@ -4815,6 +4996,170 @@ components:
           format: uri
         expiresAt:
           $ref: '#/components/schemas/Timestamp'
+
+    # ---------- F34 API costs ----------
+    CostPeriodInfo:
+      type: object
+      required: [key, label, from, to]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        from:
+          $ref: '#/components/schemas/Timestamp'
+        to:
+          $ref: '#/components/schemas/Timestamp'
+    CostLine:
+      allOf:
+        - $ref: '#/components/schemas/CostAmounts'
+        - type: object
+          required: [calls, failedCalls, units]
+          properties:
+            calls:
+              type: integer
+            failedCalls:
+              type: integer
+            units:
+              $ref: '#/components/schemas/UsageUnits'
+    CostSummary:
+      type: object
+      required: [period, priceList, providers, totals]
+      properties:
+        period:
+          $ref: '#/components/schemas/CostPeriodInfo'
+        priceList:
+          type: object
+          required: [checkedOn, usdToInr, elevenLabsPlan]
+          properties:
+            checkedOn:
+              type: string
+              format: date
+            usdToInr:
+              type: number
+            elevenLabsPlan:
+              type: string
+        providers:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/CostLine'
+              - type: object
+                required: [provider, byOperation]
+                properties:
+                  provider:
+                    type: string
+                    enum: [gemini, elevenlabs, meta, vercel-sandbox]
+                  byOperation:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/CostLine'
+                        - type: object
+                          required: [operation]
+                          properties:
+                            operation:
+                              type: string
+        totals:
+          allOf:
+            - $ref: '#/components/schemas/CostAmounts'
+            - type: object
+              required: [calls, failedCalls, videos, perVideo]
+              properties:
+                calls:
+                  type: integer
+                failedCalls:
+                  type: integer
+                videos:
+                  type: integer
+                  description: Renders that became ready in the period.
+                perVideo:
+                  type: ['object', 'null']
+                  properties:
+                    paidNowInr:
+                      type: number
+                    onPaidPlansInr:
+                      type: number
+    CostPerUser:
+      type: object
+      required: [period, items]
+      properties:
+        period:
+          $ref: '#/components/schemas/CostPeriodInfo'
+        items:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [userId, name, email, deleted, videos, gemini, voice, total, perVideo]
+            properties:
+              userId:
+                type: [string, 'null']
+              name:
+                type: [string, 'null']
+              email:
+                type: [string, 'null']
+              deleted:
+                type: boolean
+              videos:
+                type: integer
+              gemini:
+                $ref: '#/components/schemas/CostAmounts'
+              voice:
+                $ref: '#/components/schemas/CostAmounts'
+              total:
+                $ref: '#/components/schemas/CostAmounts'
+              perVideo:
+                type: ['object', 'null']
+                properties:
+                  paidNowInr:
+                    type: number
+                  onPaidPlansInr:
+                    type: number
+    CallLogPage:
+      type: object
+      required: [period, items, nextCursor]
+      properties:
+        period:
+          $ref: '#/components/schemas/CostPeriodInfo'
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, at, user, operation, model, units, status, outcome, errorCode, latencyMs, paidNowInr, onPaidPlansInr]
+            properties:
+              id:
+                $ref: '#/components/schemas/ObjectId'
+              at:
+                $ref: '#/components/schemas/Timestamp'
+              user:
+                type: ['object', 'null']
+                properties:
+                  id:
+                    $ref: '#/components/schemas/ObjectId'
+                  email:
+                    type: string
+              operation:
+                type: string
+              model:
+                type: string
+              units:
+                $ref: '#/components/schemas/UsageUnits'
+              status:
+                type: string
+                enum: [reserved, final, failed]
+              outcome:
+                type: [string, 'null']
+              errorCode:
+                type: [string, 'null']
+              latencyMs:
+                type: [integer, 'null']
+              paidNowInr:
+                type: number
+              onPaidPlansInr:
+                type: [number, 'null']
+        nextCursor:
+          $ref: '#/components/schemas/NextCursor'
 
     # ---------- pages ----------
     NextCursor:
@@ -5001,6 +5346,15 @@ components:
         minimum: 1
         maximum: 100
         default: 50
+    CostPeriod:
+      name: period
+      in: query
+      required: false
+      description: F34. today (since midnight IST), month (this IST calendar month, the default), 30d (the last 30 days) or YYYY-MM (an IST calendar month from 2026-01 to this month). Anything else is 400.
+      schema:
+        type: string
+        pattern: '^(today|month|30d|\d{4}-(0[1-9]|1[0-2]))$'
+        default: month
     Cursor:
       name: cursor
       in: query
@@ -5539,7 +5893,7 @@ components:
         connection: { id: 6733101a9f1e4b2a7c0d7a01, igUserId: '17841400000000001', username: physics.with.ananya, accountType: MEDIA_CREATOR, profilePictureUrl: 'https://scontent.cdninstagram.com/v/t51.2885-19/profile_example.jpg', status: active, tokenExpiresAt: '2027-01-11T06:10:00.000Z', connectedAt: '2026-11-12T06:10:00.000Z', lastRefreshedAt: '2026-11-12T06:10:00.000Z' }
     AdminUserAnanya:
       summary: Admin view of a user
-      value: { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, instagramUsername: physics.with.ananya }
+      value: { id: 67330c1a9f1e4b2a7c0d1e01, name: Ananya Iyer, email: ananya.iyer@example.in, role: creator, status: active, createdAt: '2026-11-12T04:30:00.000Z', lastLoginAt: '2026-11-12T04:30:00.000Z', lockedUntil: null, projectCount: 3, videosThisMonth: 2, estCostInrThisMonth: 41.5, costThisMonth: { paidNowInr: 41.5, onPaidPlansInr: 63.2, unpricedCalls: 0 }, instagramUsername: physics.with.ananya }
     AdminJobFailed:
       summary: Failed plan job (admin view)
       value: { id: 67330d5f9f1e4b2a7c0d3c01, projectId: 67330d5e9f1e4b2a7c0d2a10, type: plan, state: failed, attempt: 1, stages: [], progress: { stage: plan, percent: 0, message: Our AI is very busy right now. }, error: { code: PROVIDER_BUSY, message: Gemini returned 503 three times, retryable: true }, needsInput: null, result: null, cancelRequestedAt: null, createdAt: '2026-11-12T05:00:00.000Z', updatedAt: '2026-11-12T05:03:05.000Z', startedAt: '2026-11-12T05:00:01.000Z', finishedAt: '2026-11-12T05:03:05.000Z', pollAfterMs: null, ownerId: 67330c1a9f1e4b2a7c0d1e01, ownerEmail: ananya.iyer@example.in, inngestRunId: 01JCXJZ8Y6V5T4S3R2Q1P0N9M8, idempotencyKey: 'plan:67330d5e9f1e4b2a7c0d2a10:sha256:3c4d' }
