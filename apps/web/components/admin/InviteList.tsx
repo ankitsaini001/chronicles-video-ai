@@ -10,7 +10,8 @@ import { AdminCard, inputClass, LoadMore, Notice, SearchBox, tableHead } from ".
 // Admin → Invite list (F34; Stitch "Admin — Invite list", docs/design/stitch/admin-invite-list.html, with
 // the founder's fixes: no "ACCESS CONTROL" / "ACTIVE POOL", search by email only, "was added to the invite
 // list"). I2 add (email + optional note), I1 list (newest first, email-prefix search, Load more), I3 remove
-// (stops future sign-ups only). The first page comes from the server.
+// (stops future sign-ups only). The first page comes from the server. Review S1: an answer that is no longer
+// the latest search (or a Load more for another search) is dropped.
 
 type Page = { items: AllowlistEntryResource[]; nextCursor: string | null };
 
@@ -20,18 +21,29 @@ export function InviteList({ initial }: { initial: Page }) {
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState<{ tone: "ok" | "problem"; text: string } | null>(null);
   const [q, setQ] = useState("");
-  const [list, setList] = useState<Page>(initial);
-  const [loading, setLoading] = useState(false);
+  /** The list and the search it belongs to (Load more continues THAT search). */
+  const [list, setList] = useState<Page & { q: string }>({ ...initial, q: "" });
+  const [loadingMore, setLoadingMore] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const firstRender = useRef(true);
+  /** Bumped by every new search: an older search's answer (or a Load more started before it) is dropped. */
+  const searchSeq = useRef(0);
 
   async function load(search: string, cursor: string | null): Promise<void> {
-    setLoading(true);
-    const params = new URLSearchParams({ limit: "50", ...(search.trim() ? { q: search.trim() } : {}), ...(cursor ? { cursor } : {}) });
+    const mine = cursor ? searchSeq.current : ++searchSeq.current;
+    if (cursor) setLoadingMore(true);
+    const params = new URLSearchParams({ limit: "50", ...(search ? { q: search } : {}), ...(cursor ? { cursor } : {}) });
     const answer = await apiSend<Page>("GET", `/api/v1/admin/allowlist?${params.toString()}`);
-    setLoading(false);
+    if (cursor) setLoadingMore(false);
+    if (mine !== searchSeq.current) return;
     if (!answer.ok) return setMessage({ tone: "problem", text: answer.message });
-    setList((old) => (cursor ? { items: [...old.items, ...answer.json.items], nextCursor: answer.json.nextCursor } : answer.json));
+    // A list problem shown earlier is cleared once a list answer arrives (an "added" message stays).
+    setMessage((old) => (old?.tone === "problem" ? null : old));
+    setList((old) => {
+      if (!cursor) return { ...answer.json, q: search };
+      if (old.q !== search || old.nextCursor !== cursor) return old;
+      return { ...old, items: [...old.items, ...answer.json.items], nextCursor: answer.json.nextCursor };
+    });
   }
 
   // Search as you type (a short pause first, so not every key sends a request).
@@ -40,7 +52,7 @@ export function InviteList({ initial }: { initial: Page }) {
       firstRender.current = false;
       return;
     }
-    const timer = setTimeout(() => void load(q, null), 300);
+    const timer = setTimeout(() => void load(q.trim(), null), 300);
     return () => clearTimeout(timer);
   }, [q]);
 
@@ -59,7 +71,7 @@ export function InviteList({ initial }: { initial: Page }) {
     setEmail("");
     setNote("");
     setMessage({ tone: "ok", text: `${answer.json.email} was added to the invite list.` });
-    if (q.trim() === "" || answer.json.email.startsWith(q.trim().toLowerCase())) setList((old) => ({ ...old, items: [answer.json, ...old.items] }));
+    setList((old) => (old.q === "" || answer.json.email.startsWith(old.q.toLowerCase()) ? { ...old, items: [answer.json, ...old.items] } : old));
   }
 
   async function onRemove(entry: AllowlistEntryResource) {
@@ -157,7 +169,7 @@ export function InviteList({ initial }: { initial: Page }) {
             </tbody>
           </table>
         </div>
-        {list.nextCursor && <LoadMore onClick={() => void load(q, list.nextCursor)} busy={loading} testId="invite-more" />}
+        {list.nextCursor && <LoadMore onClick={() => void load(list.q, list.nextCursor)} busy={loadingMore} testId="invite-more" />}
       </AdminCard>
     </div>
   );

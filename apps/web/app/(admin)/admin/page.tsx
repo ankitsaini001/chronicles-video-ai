@@ -64,7 +64,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       </div>
 
       {tab === "invites" && <InviteList key="invites" initial={await listAllowlist(db, {})} />}
-      {tab === "users" && <UsersPanel key="users" initial={await listAdminUsers(db, {})} selfId={user.id} />}
+      {tab === "users" && <UsersPanel key="users" initial={await listAdminUsers(db, {})} selfId={user.id} viewerRole={user.role} />}
       {tab === "costs" && <CostsPanel key="costs" initial={await costSummary(db, "month")} />}
     </div>
   );

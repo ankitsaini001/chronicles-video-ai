@@ -12,11 +12,15 @@ import { AdminCard, LoadMore, Notice, tableHead } from "./AdminUi";
 // with "Paid now" (what we pay: the stored estimates, ₹0 on free plans) and "On paid plans" (the same usage
 // priced with the official paid prices, packages/db/src/price-list.ts), the total strip with the cost per
 // video, the cost per user, and the call log per service (Gemini | ElevenLabs | Meta) with Load more.
-// Calls whose model has no price say "price unknown" instead of ₹0. Never what a creator typed.
+// Calls whose model has no price say "price unknown" instead of ₹0 (the per-video cost too, review S3).
+// Never what a creator typed. Review S1: an answer that is no longer the latest (another period chip or
+// service was chosen meanwhile, or a Load more for another log) is dropped. Review N3: "Top 200 users".
 
-type UsersAnswer = { items: UserCostRow[] };
+type UsersAnswer = { items: UserCostRow[]; truncated: boolean };
 type CallsAnswer = { items: CallLogItem[]; nextCursor: string | null };
 type LogProvider = "gemini" | "elevenlabs" | "meta";
+/** The call log and the service and period it belongs to (Load more continues THAT log). */
+type CallLog = CallsAnswer & { provider: LogProvider; period: string };
 
 const SERVICE: Record<string, { name: string; note: string }> = {
   gemini: { name: "Gemini", note: "AI storyboards, changes, brainstorm and captions" },
@@ -95,39 +99,51 @@ function ServiceCard({ cost, videos }: { cost: ProviderCost; videos: number }) {
 export function CostsPanel({ initial }: { initial: CostSummary }) {
   const [period, setPeriod] = useState<string>(initial.period.key);
   const [summary, setSummary] = useState<CostSummary>(initial);
-  const [users, setUsers] = useState<UserCostRow[] | null>(null);
+  const [users, setUsers] = useState<UsersAnswer | null>(null);
   const [logProvider, setLogProvider] = useState<LogProvider>("gemini");
-  const [calls, setCalls] = useState<CallsAnswer | null>(null);
-  const [loadingCalls, setLoadingCalls] = useState(false);
+  const [calls, setCalls] = useState<CallLog | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const months = recentMonths();
   const first = useRef(true);
+  /** Bumped by every period change: an older period's summary / cost per user is dropped. */
+  const summarySeq = useRef(0);
+  /** Bumped by every new call log (period or service): older answers and Load mores are dropped. */
+  const callsSeq = useRef(0);
 
-  async function loadSummary(p: string) {
-    const [s, u] = await Promise.all([apiSend<CostSummary>("GET", `/api/v1/admin/costs?period=${p}`), apiSend<UsersAnswer>("GET", `/api/v1/admin/costs/users?period=${p}`)]);
-    if (!s.ok) return setProblem(s.message);
+  /** The summary (unless the server already sent it) and the cost per user for a period. */
+  async function loadSummary(p: string, withSummary: boolean) {
+    const mine = ++summarySeq.current;
+    const [s, u] = await Promise.all([withSummary ? apiSend<CostSummary>("GET", `/api/v1/admin/costs?period=${p}`) : null, apiSend<UsersAnswer>("GET", `/api/v1/admin/costs/users?period=${p}`)]);
+    if (mine !== summarySeq.current) return;
+    if (s && !s.ok) return setProblem(s.message);
     if (!u.ok) return setProblem(u.message);
     setProblem(null);
-    setSummary(s.json);
-    setUsers(u.json.items);
+    if (s) setSummary(s.json);
+    setUsers(u.json);
   }
 
   async function loadCalls(p: string, provider: LogProvider, cursor: string | null) {
-    setLoadingCalls(true);
+    const mine = cursor ? callsSeq.current : ++callsSeq.current;
+    if (cursor) setLoadingMore(true);
     const params = new URLSearchParams({ provider, period: p, limit: "50", ...(cursor ? { cursor } : {}) });
     const answer = await apiSend<CallsAnswer>("GET", `/api/v1/admin/costs/calls?${params.toString()}`);
-    setLoadingCalls(false);
+    if (cursor) setLoadingMore(false);
+    if (mine !== callsSeq.current) return;
     if (!answer.ok) return setProblem(answer.message);
-    setCalls((old) => (cursor && old ? { items: [...old.items, ...answer.json.items], nextCursor: answer.json.nextCursor } : answer.json));
+    setProblem(null);
+    setCalls((old) => {
+      if (!cursor) return { ...answer.json, provider, period: p };
+      // A Load more counts only for the log it was asked for (same service, same period, same page).
+      if (!old || old.provider !== provider || old.period !== p || old.nextCursor !== cursor) return old;
+      return { ...old, items: [...old.items, ...answer.json.items], nextCursor: answer.json.nextCursor };
+    });
   }
 
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      void apiSend<UsersAnswer>("GET", `/api/v1/admin/costs/users?period=${period}`).then((u) => (u.ok ? setUsers(u.json.items) : setProblem(u.message)));
-    } else {
-      void loadSummary(period);
-    }
+    // The server already sent this period's summary for the first render.
+    void loadSummary(period, !first.current);
+    first.current = false;
   }, [period]);
 
   useEffect(() => {
@@ -180,10 +196,11 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
         <div>
           <p className="font-mono text-[11px] tracking-wider text-muted uppercase">Per video</p>
           {summary.totals.perVideo ? (
-            <p className="font-display text-lg font-bold text-text">
+            <p className="font-display text-lg font-bold text-text" data-testid="cost-per-video">
               {formatInr(summary.totals.perVideo.paidNowInr)} <span className="text-[13px] font-normal text-muted">paid now</span>
               <br />
               <span className="text-amber-light">{formatInr(summary.totals.perVideo.onPaidPlansInr)}</span> <span className="text-[13px] font-normal text-muted">on paid plans</span>
+              <Unknown calls={summary.totals.perVideo.unpricedCalls} />
             </p>
           ) : (
             <p className="text-sm text-muted">No videos in this period.</p>
@@ -192,7 +209,14 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
       </AdminCard>
 
       <AdminCard className="overflow-hidden" testId="cost-users">
-        <h2 className="px-5 pt-5 pb-3 font-display text-lg font-bold text-text sm:px-6">Cost per user</h2>
+        <h2 className="px-5 pt-5 pb-3 font-display text-lg font-bold text-text sm:px-6">
+          Cost per user
+          {users?.truncated && (
+            <span className="ml-2 font-mono text-[11px] font-normal tracking-wider text-muted uppercase" data-testid="cost-users-top">
+              Top {formatNumber(users.items.length)} users
+            </span>
+          )}
+        </h2>
         <div className="relative w-full overflow-x-auto">
           <table className="w-full min-w-[760px] border-collapse text-left">
             <thead>
@@ -206,7 +230,7 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-line text-[13px]">
-              {(users ?? []).map((row) => (
+              {(users?.items ?? []).map((row) => (
                 <tr key={row.userId ?? "deleted"} data-testid="cost-user-row">
                   <td className="px-5 py-3">{row.deleted ? <span className="text-muted italic">Deleted user</span> : <span className="whitespace-nowrap text-text">{row.email}</span>}</td>
                   <td className="px-3 py-3 text-center font-mono text-text">{formatNumber(row.videos)}</td>
@@ -217,10 +241,19 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
                       <Unknown calls={a.unpricedCalls} />
                     </td>
                   ))}
-                  <td className="px-5 py-3 whitespace-nowrap">{row.perVideo ? `${formatInr(row.perVideo.onPaidPlansInr)} on paid plans` : "—"}</td>
+                  <td className="px-5 py-3 whitespace-nowrap">
+                    {row.perVideo ? (
+                      <>
+                        {formatInr(row.perVideo.onPaidPlansInr)} on paid plans
+                        <Unknown calls={row.perVideo.unpricedCalls} />
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                 </tr>
               ))}
-              {users && users.length === 0 && (
+              {users && users.items.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-6 py-8 text-center text-sm text-muted">
                     No usage in this period.
@@ -258,7 +291,7 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
                 <th scope="col" className="px-3 py-3 font-medium">User</th>
                 <th scope="col" className="px-3 py-3 font-medium">Purpose</th>
                 <th scope="col" className="px-3 py-3 font-medium">Model</th>
-                <th scope="col" className="px-3 py-3 font-medium">{logProvider === "elevenlabs" ? "Characters" : "Tokens"}</th>
+                <th scope="col" className="px-3 py-3 font-medium">{calls?.provider === "elevenlabs" ? "Characters" : "Tokens"}</th>
                 <th scope="col" className="px-3 py-3 font-medium">Result</th>
                 <th scope="col" className="px-5 py-3 font-medium">On paid plans</th>
               </tr>
@@ -271,7 +304,7 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
                   <td className="px-3 py-2.5 text-text">{operationLabel(c.operation)}</td>
                   <td className="px-3 py-2.5 font-mono text-[12px] text-muted">{c.model}</td>
                   <td className="px-3 py-2.5 font-mono text-[12px] whitespace-nowrap text-text">
-                    {logProvider === "elevenlabs" ? formatNumber(c.units.characters) : `${formatNumber(c.units.promptTokens)} in · ${formatNumber(c.units.outputTokens)} out`}
+                    {calls?.provider === "elevenlabs" ? formatNumber(c.units.characters) : `${formatNumber(c.units.promptTokens)} in · ${formatNumber(c.units.outputTokens)} out`}
                   </td>
                   <td className={cn("px-3 py-2.5 font-mono text-[12px]", c.status === "failed" ? "text-danger" : "text-muted")}>
                     {c.status === "reserved" ? "in progress" : (c.outcome ?? c.status)}
@@ -290,7 +323,7 @@ export function CostsPanel({ initial }: { initial: CostSummary }) {
             </tbody>
           </table>
         </div>
-        {calls?.nextCursor && <LoadMore onClick={() => void loadCalls(period, logProvider, calls.nextCursor)} busy={loadingCalls} testId="calls-more" />}
+        {calls?.nextCursor && <LoadMore onClick={() => void loadCalls(calls.period, calls.provider, calls.nextCursor)} busy={loadingMore} testId="calls-more" />}
       </AdminCard>
 
       <p className="text-[12px] leading-relaxed text-muted">
