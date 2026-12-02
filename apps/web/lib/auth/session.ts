@@ -1,6 +1,6 @@
 import { DEFAULT_TIMEZONE, isValidTimezone } from "@bytereel/db";
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 import { getAuth } from "./server";
 
@@ -107,6 +107,16 @@ export async function getSessionUserOrNull(): Promise<SessionUser | null> {
 export async function requireUser(): Promise<SessionUser> {
   const user = await getSessionUser();
   if (!user) redirect(LOGIN_PATH);
+  return user;
+}
+
+/**
+ * F34 /admin: the signed-in admin, or the normal "Page not found" for everyone else (signed out
+ * included), so nobody learns the page exists (founder decision 2).
+ */
+export async function requireAdminOrNotFound(): Promise<SessionUser> {
+  const user = await getSessionUser();
+  if (!user || user.role !== "admin") notFound();
   return user;
 }
 

@@ -636,6 +636,7 @@ export {
   setUserStatus,
   SUSPEND_REASON_MAX,
   toAllowlistEntryResource,
+  type AdminJobSummary,
   type AdminUserDetail,
   type AdminUserResource,
   type AllowlistEntryResource,

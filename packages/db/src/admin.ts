@@ -5,7 +5,7 @@ import { monthCostsOf } from "./admin-costs";
 import { ALLOWLIST_COLLECTION, normalizeEmail, type AllowlistEntry } from "./allowlist";
 import { AUDIT_LOGS_COLLECTION } from "./collections";
 import { INSTAGRAM_CONNECTIONS_COLLECTION, type InstagramConnectionDocument } from "./instagram-connections";
-import { JOBS_COLLECTION, toJobResource, type JobDocument, type JobResource } from "./jobs";
+import { JOBS_COLLECTION, type JobDocument, type JobState, type JobType } from "./jobs";
 import { USER_COLLECTION } from "./login-guard";
 import { hasPostInFlight, invalidateOpenPosts, POSTS_COLLECTION, type PostDocument } from "./post-approval";
 import { PROJECTS_COLLECTION } from "./projects";
@@ -169,11 +169,25 @@ type UsageLine = { used: number; limit: number; resetsAt: string };
 export type AdminUserDetail = AdminUserResource & {
   failedLoginCount: number;
   usage: { videosToday: UsageLine; projectsToday: UsageLine; voiceCharactersThisMonth: UsageLine };
-  recentJobs: (JobResource & { ownerId: string; projectTitle: string | null; createdAt: string })[];
+  /** The last 10 jobs, metadata only (no plan text, no job messages): type, state, the project's title, times. */
+  recentJobs: AdminJobSummary[];
   /** `deleting` accounts: the 30-day request (restore allowed while `canRestore`). */
   deletion: { requestedAt: string; eraseAfter: string; daysLeft: number; canRestore: boolean } | null;
   /** `suspended` accounts: the latest suspension's reason and time (from the audit log). */
   suspension: { reason: string; at: string } | null;
+};
+
+export type AdminJobSummary = {
+  id: string;
+  projectId: string;
+  projectTitle: string | null;
+  type: JobType;
+  state: JobState;
+  attempt: number;
+  /** The job's error code when it failed (e.g. PROVIDER_BUSY), never its message. */
+  errorCode: string | null;
+  createdAt: string;
+  finishedAt: string | null;
 };
 
 export const ADMIN_USER_STATUSES: readonly UserStatus[] = ["active", "suspended", "deleting"];
@@ -275,7 +289,17 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
       projectsToday: { used: projects, limit: USAGE_LIMITS.projectsPerDay, resetsAt: periods.dayResetsAt.toISOString() },
       voiceCharactersThisMonth: { used: voice, limit: USAGE_LIMITS.voiceCharactersPerMonth, resetsAt: periods.monthResetsAt.toISOString() },
     },
-    recentJobs: jobs.map((j) => ({ ...toJobResource(j), ownerId: userId, projectTitle: titles.get(j.projectId.toHexString()) ?? null, createdAt: j.createdAt.toISOString() })),
+    recentJobs: jobs.map((j) => ({
+      id: j._id.toHexString(),
+      projectId: j.projectId.toHexString(),
+      projectTitle: titles.get(j.projectId.toHexString()) ?? null,
+      type: j.type,
+      state: j.state,
+      attempt: j.attempt ?? 1,
+      errorCode: j.error?.code ?? null,
+      createdAt: j.createdAt.toISOString(),
+      finishedAt: iso(j.finishedAt),
+    })),
     deletion:
       deletion && eraseAfter
         ? { requestedAt: deletion.requestedAt.toISOString(), eraseAfter: eraseAfter.toISOString(), daysLeft: daysLeftUntil(eraseAfter, now), canRestore: eraseAfter.getTime() > now.getTime() }
