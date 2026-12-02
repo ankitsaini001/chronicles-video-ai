@@ -221,14 +221,15 @@ How to read each section: **Purpose** → **Example** (fake data) → **Fields**
 | `email` | string, lowercased, ≤ 254 | Login email | Yes |
 | `emailVerified` | boolean | Better Auth field. Always `false` in V1 (no emails are sent; the allow-list replaces verification) | Auto |
 | `image` | string \| null | Better Auth field. Not used in V1 | No |
-| `role` | `creator` \| `admin` | `admin` can open `/admin` | Auto |
-| `status` | `active` \| `suspended` \| `deleting` | Only `active` users can log in. `deleting` = account deletion in progress (API A-3) | Auto |
+| `role` | `creator` \| `manager` \| `admin` | **F34** (founder 2026-12-02): `manager` and `admin` ("staff") can open `/admin`; a manager can use the invite list, users, suspend / reactivate / restore **creator** accounts and the API costs; only an `admin` changes roles. Set by an admin on the Users tab (I16; audit `user.role_changed` `{ from, to }`; never your own; promoting needs `status: active`) or by the ops command `npm run db -- make-admin <email> [--apply]` (the first admin and the emergency way; audit `user.made_admin`). Never through sign-up or any auth endpoint. A missing or unknown value reads as `creator`. Read on every request (no cookie cache), so a change counts from the user's next request. The last `active` admin can't close their account in the app (B3 `409 last_admin`; the ops `delete-account` warns and goes on). Not indexed (the users list is small and admin-only) | Auto |
+| `status` | `active` \| `suspended` \| `deleting` | Only `active` users can log in. `suspended` = an admin suspended the account (I6, F34; log in → `ACCOUNT_SUSPENDED`). `deleting` = account deletion in progress (API A-3) | Auto |
 | `timezone` | string (IANA name) | For "today" limits and schedule times. Default `Asia/Kolkata` | Auto |
 | `defaultLanguage` | `en` \| `hi` \| `hinglish` | Pre-selected language on the Idea step | Auto |
 | `defaultVoiceGender` | `female` \| `male` | Pre-selected voice | Auto |
 | `failedLoginCount` | int | Wrong passwords in a row. Reset to 0 on success. Added with one atomic update (F09, `packages/db/src/login-guard.ts`) | Auto |
 | `lockedUntil` | date \| null | Set to now + 15 min at every 10th wrong password in a row (10, 20, …) | No |
 | `lastLoginAt` | date \| null | Last successful login | No |
+| `lastPostApprovedAt` | date | F33 code review: set by H2 (approval #2) inside its transaction, only while `status` is `active`. Its job is the write itself: it makes H2 and account deletion (B3) conflict, so a post can never be created for a closed account. Server-owned, never returned | No |
 | `createdAt`, `updatedAt` | date | Better Auth timestamps | Auto |
 
 **Rules**
@@ -356,6 +357,8 @@ Your own entry, added in F07 before any admin exists, looks like this (Q14): `{ 
 
 **Rules:** emails are lowercased before saving and before checking. Removing an entry stops future sign-ups only; an existing account is not affected (suspend it instead).
 
+**As built (F34, 2026-12-02):** the admin page adds (I2, `invitedBy` = the admin, note trimmed ≤ 200) and removes (I3) entries, each in one transaction with an audit entry (`allowlist.added` / `allowlist.removed`, holding only the entry id, never the email). The list (I1) is newest first (`createdAt` desc, `_id` desc) with an email-prefix search; no new index (a small collection; the unique `email` index serves the duplicate check).
+
 **Indexes:** unique `email` = an email can be invited only once.
 
 #### 4.6 `rateLimits`
@@ -431,16 +434,20 @@ Your own entry, added in F07 before any admin exists, looks like this (Q14): `{ 
 | `currentRenderId` | ObjectId? → `renders` | "The video" (latest successful render). **F23:** kept when a storyboard change (D3/D4/D5/D7) moves the project back to `storyboard_ready`, and while a new video is made or fails: the older video stays until a new one is ready | No |
 | `activeJobId` | ObjectId? → `jobs` | The one job running for this project, or null | No |
 | `stateVersion` | int ≥ 1 | +1 on every change. Stops two browser tabs from overwriting each other (`STALE_VERSION`, §7.3) | Auto |
-| `planRequestCount` | int 0–limit | How many of the **20 plan + revision requests** this project has used: +1 per plan job attempt that sends a Gemini request (C2's job, each E2 retry; F15) and per accepted revision (D5). Increased in the same transaction, and only if still below the limit (Q7) | Auto |
+| `planRequestCount` | int 0–limit | How many of the **20 plan + revision requests** this project has used: +1 per plan job attempt that sends a Gemini request (C2's job, each E2 retry; F15), per accepted revision (D5) and (F29) per AI caption suggestion (H1, counted once right before its first Gemini request, in one atomic update that also requires `video_ready` with that video). Increased in the same transaction, and only if still below the limit (Q7) | Auto |
 | `lastError` | `{ code, message, at }`? | Plain-language error shown to the creator | No |
 | `createdAt`, `updatedAt` | date | Timestamps | Auto |
 | `archivedAt` | date? | When it was archived (soft delete, §6.6) | No |
 | `stateBeforeArchive` | enum? | The state it had before archiving (API C5) | No |
+| `captionDraftSeq` | int? | **F29 review.** The newest H7 save's `clientSeq`; a save whose number isn't higher is skipped (a late request) | No |
+| `captionSuggestingUntil`, `captionSuggestingId` | date?, ObjectId? | **F29 review.** The 60 s lease of a running AI caption suggestion, taken in the same atomic update that counts the request (only when missing or expired) and removed by that request when it ends (`$unset`, only with its own id). While it is live, H1 answers `409 suggestion_in_progress` | No |
+| `captionDraft` | `{ text, updatedAt, source }`? | **F29.** The Instagram caption being written on Step 4: `text` = caption + hashtags in one text (0–2,200 characters, counted as Unicode code points), `updatedAt`, `source` `ai` (saved by H1, an AI suggestion: caption + blank line + hashtags) or `edited` (saved by H7, the creator's typing). Missing = nothing saved yet (the page then asks the AI once). Not part of the project's state: saving it never changes `stateVersion` or `updatedAt` | No |
 
 **Rules**
 - Idea text length: topic 3–300, notes 20–5,000, brainstorm 3–300 characters (after trimming and NFC). `brainstormChoice` only when `type = brainstorm`.
 - **Since F15:** C2 saves a new project in state `planning` with `planRequestCount: 0` and its queued `plan` job (API.md C2). Projects saved by F12 before F15 stay in state `draft` with `planRequestCount: 0` and no job. Code: `packages/db/src/projects.ts`, `packages/db/src/plan-jobs.ts`.
 - **`planRequestCount` is enforced since F15:** a plan job attempt adds 1 when it sends its FIRST Gemini request (in the same transaction that counts the request on the job, only while below 20; `reservePlanRequest`). A job that never reached Gemini, or a Try again that reuses a saved answer, adds nothing. At 20, E2 answers `429` and a job that reaches Gemini fails with `QUOTA_EXCEEDED` (API.md E2, §10.1).
+- **F29 `captionDraft`:** written only by `saveCaptionDraft` (H7, with the `clientSeq` condition) and `saveAiCaptionDraft` (H1; with `onlyIfEmpty` only into an empty box) in `packages/db/src/caption-drafts.ts`, with the owner in the filter and only while `state = video_ready`; single-document conditional updates (no transaction needed). `countCaptionRequest` counts and takes the lease in one `findOneAndUpdate`. No index: it is read with the project by `_id`. Kept when the video or storyboard later changes (the creator reviews it on Step 4 before publishing; approval #2 in F30 hashes the exact caption).
 - At most **one active job** per project: `activeJobId` is set with a conditional update ("only if it is currently null").
 - **F23 (founder decision, 2026-11-15): the video after a storyboard change.** D3 (narration edit), D4 (voice), D5 (a revision that succeeds) and D7 (undo/restore) set `state = storyboard_ready` and leave `currentRenderId` as it is: the old video stays "the video", shown on its My videos card with an "Older version" note (its render's `planVersionId` is no longer `currentPlanVersionId`), until a new `generate` job succeeds and points `currentRenderId` to the new render. A failed or cancelled video job leaves it untouched too. D8 on a version that already has a video points `currentRenderId` back to that render (`video_ready`).
 - Every change needs the caller's `stateVersion`; a mismatch changes nothing.
@@ -755,7 +762,7 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 | `units` | `{ promptTokens, outputTokens, characters, renderSeconds }` | How much was used. Gemini `outputTokens` = answer + thinking tokens (both are billed as output) | Yes |
 | `estCostInr` | number | Estimated cost in rupees. **Rule (F14): what we actually pay, so `0` while on Gemini's free tier**; the tokens are always stored, so a paid-tier price can be applied later (price table with the spend ceilings, F27) | Yes |
 | `status` | `reserved` \| `final` \| `failed` | `reserved` = written before the call with the estimate; `final` = the call finished, real units filled in; `failed` = the call failed (kept with the units the provider still billed, usually 0) | Yes |
-| `outcome` | string? | How the call ended (null while `reserved`). Brainstorm: `ok`, `invalid_output` (answer failed our check), `unsuitable` (model said no safe video), `rejected` (safety block), `busy`, `timeout`, `error` (F14). Storyboard planner (`operation: "plan"`, with `projectId` and `jobId`, F15): `ok`, `invalid_output` (failed plan validation), `rejected`, `busy`, `timeout`, `error`. **Narration (F23, code review):** `provider: "elevenlabs"`, `operation: "tts_with_timestamps"`, with `projectId` and `jobId`, one row per request (each provider retry its own row), `units.characters` = the characters sent (reserved) / billed (`final`; a broken answer, `invalid_output`, keeps its characters: it may have been billed), `estCostInr: 0` on the free plan; outcomes `ok`, `invalid_output`, `busy`, `timeout`, `quota`, `error` | Yes (null while reserved) |
+| `outcome` | string? | How the call ended (null while `reserved`). Brainstorm: `ok`, `invalid_output` (answer failed our check), `unsuitable` (model said no safe video), `rejected` (safety block), `busy`, `timeout`, `error` (F14). Storyboard planner (`operation: "plan"`, with `projectId` and `jobId`, F15): `ok`, `invalid_output` (failed plan validation), `rejected`, `busy`, `timeout`, `error`. **Narration (F23, code review):** `provider: "elevenlabs"`, `operation: "tts_with_timestamps"`, with `projectId` and `jobId`, one row per request (each provider retry its own row), `units.characters` = the characters sent (reserved) / billed (`final`; a broken answer, `invalid_output`, keeps its characters: it may have been billed), `estCostInr: 0` on the free plan; outcomes `ok`, `invalid_output`, `busy`, `timeout`, `quota`, `error`. **Instagram caption (F29):** `provider: "gemini"`, `operation: "caption"`, with `projectId` (no job: H1 is synchronous), one row per request (retries and the repair included), outcomes as brainstorm, a failed one with `errorCode` | Yes (null while reserved) |
 | `latencyMs` | int? | From sending the request to its end (null while `reserved`) (F14) | Yes (null while reserved) |
 | `errorCode` | string? | **F26:** why a failed Gemini storyboard (`plan`) or change (`revise`) request failed, as a short fixed code built from the HTTP status, Google's status word and fixed labels, e.g. `transient 503 UNAVAILABLE`, `quota 429 RESOURCE_EXHAUSTED`, `transient timeout`, `bad-response no-candidates` (`planErrorCode`, max 80 chars). Never the provider's free text (it could quote the storyboard). Only on failed rows written since F26 | No |
 | `at` | date | When | Yes |
@@ -763,6 +770,8 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 **Rules:** written **before** the call (`status: reserved`) and finalized after (`final` or `failed`), so a crash can't hide spending: a `reserved` row still counts toward the ceilings. **One row per provider request**: each retry and each repair is its own row. **Never stores what the creator typed** (no subject, prompt or answer text). Kept 12 months (ARCHITECTURE §22; see Q10 for account deletion). **TODO F27** (spend ceilings): a row left `reserved` (the server stopped mid-call) counts toward the ceilings forever; F27 adds a cleanup that marks `reserved` rows older than e.g. 15 minutes as `failed` (outcome `abandoned`), keeping their estimate. **Created in F14** (C7 brainstorm calls; `packages/db/src/provider-usage.ts`).
 
 **Indexes:** `{ at: -1 }` (totals by time), `{ ownerId: 1, at: -1 }` (one user's usage), `{ provider: 1, at: -1 }` (per service).
+
+**As built (F34, read only, 2026-12-02):** the admin **API costs** tab (I13–I15) reads this collection: totals per service and per operation, per user, and the call log, for today / this month / the last 30 days / a chosen month (India time). Two amounts: **paid now** = the stored `estCostInr`; **on paid plans** = the stored units priced when read with `packages/db/src/price-list.ts` (no field is added or changed). A model missing from the price list is shown as "price unknown", never ₹0. Rows without `ownerId` (anonymized at the erase, §6.7) still count and show as "Deleted user". The users list (I4) shows each user's cost this month. **No new index:** the summary and the per-user table filter on `at` (index `at`), the call log on `provider` + `at` (index `provider_at`), the users list on `ownerId` + `at` (index `ownerId_at`). Nothing writes Meta calls here yet (the Meta card counts `provider: "meta"` rows, today none).
 
 #### 4.16 `auditLogs`
 **Purpose:** a short history of **important actions**: storyboard approved, post approved/published, Instagram connected/disconnected, password reset link created, admin actions, account deleted. Useful for "who did this and when?" questions.
@@ -789,7 +798,8 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 | `at` | date | When | Yes |
 
 **Rules:** append-only. No automatic expiry in V1. On account deletion the entries are **anonymized**, not deleted (§6.7).
-**As built (F20):** the first entry type is `storyboard.approved` (`subject: { type: "planVersion", id }`, `data: { projectId, approvalId }`), written in the D8 transaction. Created in F20.
+**As built (F34):** admin changes (founder decision: changes, not page views): `allowlist.added` / `allowlist.removed` (`actorId` = the admin, `subject: { type: "allowlist", id }`, no email), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"` with the admin or manager as `actorId`, or `"ops_cli"` with `actorId: null`), `user.role_changed` (I16, F34 round 2: `actorId` = the admin, `data: { from, to }` with the roles `creator` / `manager` / `admin`, no email; only when the role really changes), `user.made_admin` (`actorId: null`, `data.via: "ops_cli"`); `subject: { type: "user", id }` for the user actions. `actorId` is whoever made the change, a manager too (managers can do every change except the role). The admin page reads the latest `user.suspended` entry of a user (I5) without an index (a small collection, read for one user at a time).
+**As built (F28):** also `instagram.connected` and `instagram.disconnected` (`subject: { type: "instagramConnection", id }`, no token). **As built (F20):** the first entry type is `storyboard.approved` (`subject: { type: "planVersion", id }`, `data: { projectId, approvalId }`), written in the D8 transaction. Created in F20.
 
 **Indexes:** none in V1 (Q8). Nothing on screen searches it yet; add one when the admin page needs it.
 
@@ -1004,6 +1014,10 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 - unique partial `igUserId` where `status = "active"`: **one ByteReel user per Instagram account**. A second user trying to connect the same account gets `INSTAGRAM_ACCOUNT_IN_USE` (PRD decision #24d). The index also catches two people finishing at the same moment.
 - `{ status: 1, tokenExpiresAt: 1 }`: the daily refresh job finds tokens about to expire.
 
+**As built (F32, 2026-11-28)** (`packages/db/src/instagram-token-renewal.ts`; ARCHITECTURE §17.6): no new field. The daily job reads `{ status: "active", accessToken exists, tokenExpiresAt < now + 10 days }` (the F28 index `status_tokenExpiresAt`) and, per connection due (> 24 h since `lastRefreshedAt`), saves the renewed `accessToken` (new IV, same AAD binding), `tokenExpiresAt`, `lastRefreshedAt` with a write **conditional on the old ciphertext + IV and `status: "active"`** (a racing caller or a reconnect wins; the loser writes nothing). A dead token or one past its end → `status: "expired"` (same condition) + one `instagram_reconnect` notification + audit, in one transaction; the token is kept until Disconnect or a reconnect replaces it. Posts are not touched. Dead = Meta code 190 or 102 only (code review SHOULD 1). At most 900 connections per daily run (`RENEWAL_RULES.batch`, NICE 3). G4 Disconnect marks the unread `instagram_reconnect` notifications read in its transaction (NICE 4). Audit actions: `instagram.token_refreshed` (`data: { igUserId, tokenExpiresAt, by: "system" }`), `instagram.token_expired` (`data: { igUserId, reason: "token_invalid" | "token_past_end", by: "system" }`); `actorId` is the owner (the job acts for them). Test only: the stand-in keeps `refresh:<igUserId>` (`mode`) and `refreshcalls:<igUserId>` (`count`) documents in `e2eFakeInstagram` (bytereel_test).
+
+**As built (F28, 2026-11-22):** code `packages/db/src/instagram-connections.ts` (owner-scoped: every filter has `ownerId`) and `token-crypto.ts`. Connect (G3) is ONE transaction: check that no OTHER user has this `igUserId` `active` → insert, or replace the user's own document (same `_id`, `connectedAt`/`lastRefreshedAt` = now, `revokedAt: null`, `status: active`) → audit `instagram.connected` (`subject: { type: "instagramConnection", id }`, `data: { igUserId, username, accountType, reconnected, sameAccount }`, never the token). A duplicate key on `igUserId` (two users at the same moment) → `INSTAGRAM_ACCOUNT_IN_USE`; a duplicate on `ownerId` (the same user twice at once) is tried once more. Disconnect (G4) is ONE transaction: `$unset accessToken`, `status: revoked`, `revokedAt`, audit `instagram.disconnected`; already revoked → nothing written. `accessToken`: AES-256-GCM, a new 12-byte IV each time, 16-byte tag, base64 fields, `keyVersion` = `TOKEN_ENCRYPTION_ACTIVE_VERSION`, and **bound to its record** with the additional authenticated data `${ownerId}:${igUserId}` (code review 2026-11-22: a ciphertext copied into another document can't be decrypted; the refresh job (F32) and publishing (F30) must pass the same value). `scopes` = what Instagram granted (a token without `instagram_business_content_publish` is never saved); `[]` when Instagram sent no list. `accountType` is stored upper case. **Not yet:** post invalidation (no posts before F30; `TODO(F30)` in the code). Indexes (names `ownerId_unique`, `igUserId_active_unique` with `partialFilterExpression: { status: "active" }`, `status_tokenExpiresAt`): `npm run db -- indexes --feature F28 --apply`, **before the first real connect** (the "one account per user, both ways" rule relies on both unique ones).
+
 #### 4.22 `posts`
 **Purpose:** one document per **publish or schedule request**. It contains **approval #2**: a snapshot of exactly what the creator approved (which video, its fingerprint, which Instagram account, which caption). The publish job checks this snapshot right before posting; if anything changed, it does not publish.
 
@@ -1044,9 +1058,9 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 | `renderId`, `connectionId` | ObjectId | Which video, which Instagram connection | Yes |
 | `caption` | string 1–2,200 | Caption + hashtags (≤ 30 hashtags) | Yes |
 | `mode` | `now` \| `scheduled` | Publish now or later | Yes |
-| `scheduledAt` | date? (UTC) | 10 min to 75 days ahead; shown in the user's timezone | When scheduled |
+| `scheduledAt` | date? (UTC) | 10 min to **7 days** ahead, on a 5-minute step (F31, founder 2026-11-26; was 75 days); shown in India time (IST) | When scheduled |
 | `approval` | `{ id, renderId, mp4Sha256, connectionId, igUserId, captionHash, approvedBy, approvedAt }` | **Approval #2 snapshot.** `id` is a new approval id for **every** approval | Yes |
-| `publishKey` | string, unique | `pub:{projectId}:{renderId}:{connectionId}:{approvalId}`: one approval can publish **at most once** | Yes |
+| `publishKey` | string, unique | `pub:{projectId}:{renderId}:{connectionId}:{approvalId}`: at most **one post document per approval**. *(Corrected 2026-11-26, F30 code review: the key alone does not stop a second reel; the post's state, the `media_publish` claim and the unconfirmed-attempt rule do, see "As built (F30)".)* | Yes |
 | `state` | `draft` (reserved) \| `scheduled` \| `publishing` \| `outcome_unknown` \| `published` \| `publish_failed` \| `approval_invalidated` \| `cancelled` | Post status (ARCHITECTURE §7.4) | Yes |
 | `jobId` | ObjectId? → `jobs` | The `publish` job | No |
 | `igContainerId`, `igMediaId`, `permalink` | string? | Instagram's ids and the public link once posted | No |
@@ -1062,10 +1076,18 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 - `captionHash` is computed by the server; `igUserId` is copied from the connection.
 
 **Indexes**
-- unique `publishKey`: the same approval can never post twice.
+- unique `publishKey`: one post document per approval (not, by itself, "never posts twice": see "As built (F30)").
 - `{ ownerId: 1, createdAt: -1 }`: the user's posts, newest first.
-- `{ state: 1, scheduledAt: 1 }`: find scheduled posts that are due. **Open item for F30/F31:** a post can be scheduled up to 75 days ahead, and the publish job waits with Inngest's `sleepUntil`. Check the Inngest **free plan's maximum sleep** before F31. If it is shorter than 75 days, a small cron uses this index to start posts that are due.
+- `{ state: 1, scheduledAt: 1 }`: find scheduled posts that are due. **Open item for F30/F31:** a post can be scheduled up to 75 days ahead, and the publish job waits with Inngest's `sleepUntil`. Check the Inngest **free plan's maximum sleep** before F31. If it is shorter than 75 days, a small cron uses this index to start posts that are due. *(Settled in F31: the window is 7 days, Inngest's free-plan sleep limit, so no cron is needed; the index stays for a later sweep/admin view.)*
 - unique partial `projectId` where `state` is `scheduled`, `publishing` or `outcome_unknown`: **one live post per project** (API A-14; see Q5).
+
+**As built (F31 "Schedule a post", 2026-11-26/27).** No new collection, field or index (`posts.mode`, `posts.scheduledAt` and `{ state, scheduledAt }` already existed).
+- **H2 Schedule** (§7.2 row 9): post `scheduled` (`mode: "scheduled"`, `scheduledAt` UTC, `attempts: 0`), its `publish` job `queued` (`progress.message` "Scheduled for Sat 28 Nov, 7:00 PM IST"), project `scheduled` with **`activeJobId: null`** (the sleeping job is not the project's active job, so changes stay allowed and cancel the approval at once). The window (now + 10 min to now + 7 days) and the 5-minute step are refused, never rounded.
+- **The wake** (`wakeScheduledPost`, `packages/db/src/scheduled-posts.ts`), ONE transaction, conditional on the post still being `scheduled`: post → `publishing` (`attempts` +1), project `scheduled` (no active job, same `stateVersion`) → `publishing` with `activeJobId` = the job (+1), job `queuedAt` = now and `inngestRunId` (the run that woke it; `startPublishAttempt` refuses a scheduled post's first attempt for any other run, code review MUST 1). Every attempt-1 run of a scheduled post goes through the wake, whatever the post's state. Otherwise nothing is sent; a still-`queued` job of a post that is no longer `scheduled` → `cancelled`.
+- **Missed** (`SCHEDULE_MISSED`, not retryable): a post still `scheduled` more than 1 hour after `scheduledAt` → post `publish_failed` (`lastError`), job `failed`, project `scheduled` → `publish_failed` (+1, only while it has no active job), notification `post_failed` (missed words), audit `post.missed` (`via: job | read`), ONE transaction. Found by the job when it wakes late, or at read time by the stuck-job rule (which never fails a sleeping scheduled job for waiting, and re-sends its start event only if it was never handed over).
+- **Changes / archive:** `invalidateOpenPosts` and `cancelOpenPosts` also mark a `scheduled` post's waiting job `cancelled` (`cancelWaitingPublishJobs`: only `queued` publish jobs) in the same transaction.
+- **H5** (§7.2 row 10, as planned): post `scheduled`/`approval_invalidated` → `cancelled` (conditional), the waiting job → `cancelled`, project → `video_ready` (+1, only while `scheduled`/`publish_failed` with no active job), audit `post.cancelled`; already `cancelled` → nothing written.
+- **Caption box:** `CAPTION_EDIT_STATES` (H1, H7) now also has `scheduled`; a saved text that differs from a still-`scheduled` post's approved caption cancels that approval (the `publish_failed` rule).
 
 #### 4.23 `publishAttempts`
 **Purpose:** the paper trail of every call ByteReel made to Instagram for a post (PRD §7). If a post fails or a creator asks "did it post?", this shows each step and Instagram's answer.
@@ -1095,6 +1117,31 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 **Rules:** append-only. A Meta data-deletion request deletes the request/response payloads (§6.8).
 
 **Indexes:** `{ postId: 1 }`: show a post's attempts, and find them for Meta data deletion (Q8).
+
+**As built (F30, 2026-11-25)** (`packages/db/src/post-approval.ts`, `packages/db/src/posts.ts`, `packages/db/src/notifications.ts`, indexes in `packages/db/src/indexes.ts` feature `F30`):
+- **`posts` extra fields:** `destination: { username, profilePictureUrl }` (the account as the creator saw it when approving; shown on the Published screen), `containerCreatedAt` (Instagram expires an unpublished container after 24 h; reused only while < 23 h old), `containerStatus` (last `status_code` read), **`publishAttemptedAt`** (when `media_publish` was last sent; set by a conditional update only while null, right before the call: while it is set and there is no `igMediaId`, nothing publishes again until a reconcile has looked at Instagram), `invalidatedAt`, `invalidatedReason` (`narration_edit` \| `voice_switch` \| `revision` \| `restore` \| `caption_fix` \| `caption_edit` \| `instagram_disconnected` \| `instagram_account_changed` \| `account_suspended` (F34, I6)). `attempts` starts at 1 (H2) and +1 per Try again. `mode` is always `now` until F31.
+- **Writes:** H2 inserts the post (`publishing`) + its job in one transaction (§7.2 row 9) and moves an older `publish_failed`/`approval_invalidated` post of the project to `cancelled`; every worker write is conditional on "this job, this attempt, the post still `publishing`/`outcome_unknown`". Published (§7.2 row 18) and failed each change post + job + project + notification in ONE transaction. The approval-cancel rule (above) is `invalidateOpenPosts`, called inside the transaction of D3, D4, D5, D7, F4, H7 (only when the saved caption's NFC hash differs from `approval.captionHash`), G3 (another account) and G4; C5 calls `cancelOpenPosts` (→ `cancelled`).
+- **Indexes (feature F30):** `publishKey_unique`; the unique partial one-live-post index on `projectId` (`scheduled`/`publishing`/`outcome_unknown`); `ownerId_createdAt`; `state_scheduledAt`; `publishAttempts.postId`; `notifications.ownerId_createdAt`. The two unique ones are part of "never posts twice": **apply them before the first real post** (`npm run db -- indexes --feature F30 --apply`). The project's newest post is read with `{ ownerId, projectId }` sorted by `createdAt` (covered well enough by the one-project filter at V1 sizes).
+- **`publishAttempts` as built:** extra field `jobAttempt`; `step` also `permalink`; `request`/`response` hold only ids, counts, the HTTP status and Meta's numeric `code`/`subcode` (never the token, the video link or Meta's own text); `outcome`: `ok`, `error`, `unknown` (no clear answer from `media_publish`), the container's status in lower case for `poll` (`in_progress`, `finished`, `error`, …), and for `reconcile` `published` or the status seen.
+- **`notifications`:** F30 saves `post_published`, `post_failed` and `approval_invalidated` (the bell that shows them came in F32, see 4.24 "As built (F32)").
+- **Test only:** the e2e stand-in Instagram keeps its pretend containers and media in `e2eFakeInstagram`, which exists only in `bytereel_test` (plus its `outage:<igUserId>` switch for the Check again test).
+- **Code review fixes (2026-11-26):**
+  - New field **`firstPublishAttemptedAt`** (date?, set with `$min` by the claim, kept when the claim is released and taken again): reconcile and Check again only accept media posted at or after it minus 60 s.
+  - **Unconfirmed post** = `publishAttemptedAt` set, `igMediaId` null, `state` not `published` (`isUnconfirmedPost`, `UNCONFIRMED_POST_FILTER`). While one exists for a project, H2 inserts nothing (`retry_instead`), so there is at most one; the project's newest post is that one (the `ownerId + createdAt` index serves the read).
+  - **Check again** (H6 reconcile-only) writes in ONE transaction either: post → `published` (+ media id/permalink, `publishedAt`), project → `published` (+1 `stateVersion`, not when archived), notification `post_published`, audit `post.published` (`data.via: "check_again"`); or `publishAttemptedAt` → null with audit `post.not_posted` (post state kept). Both are conditional on the post still being unconfirmed and in `publish_failed`/`approval_invalidated`/`cancelled`.
+  - `publishAttempts` rows from Check again have `jobAttempt: 0`, `step: "reconcile"`, `request.via: "check_again"`.
+  - `lastError` and `jobs.stages[].error` hold only the fixed plain line of `PUBLISH_FAILURES` (no technical detail).
+  - G3 to another `igUserId` reads `posts` for an in-flight post inside its transaction and is refused (nothing written) while one exists.
+- **Re-review fixes (2026-11-26):**
+  - The unconfirmed rule is based on **`firstPublishAttemptedAt`** (`{ firstPublishAttemptedAt: { $ne: null }, igMediaId: null, state: { $ne: "published" } }`), not `publishAttemptedAt`, which a released claim resets.
+  - `releasePublishClaim` clears `firstPublishAttemptedAt` too only when Instagram clearly refused the FIRST send (`refused` and `publishAttemptedAt` equal to `firstPublishAttemptedAt`, conditional on both).
+  - `clearCheckedPost` clears both marks.
+  - `confirmCheckedPost` moves the project only while `currentRenderId` = `approval.renderId` (its audit records `projectPublished`).
+  - Audit `via` is `check_again` or `ops_cli` (the founder's `npm run db -- clear-unconfirmed-post`, which needs `--apply` to write).
+- **Final review fixes (2026-11-26):**
+  - `claimPublishCall` is an update PIPELINE: `publishAttemptedAt` and **`lastPublishSentAt`** (new field: the latest send, kept when a claim is released) = now; `firstPublishAttemptedAt: { $ifNull: ["$firstPublishAttemptedAt", now] }`, which fills a missing OR null field. `$min` was wrong here: in MongoDB null ranks below every date, so `$min` never replaced an explicit null.
+  - `releasePublishClaim` (refused first send) and `clearCheckedPost` remove `firstPublishAttemptedAt` and `lastPublishSentAt` with `$unset` (never write null).
+  - Check again's 30-minute rule counts from `lastPublishSentAt`.
 
 #### 4.24 `notifications`
 **Purpose:** in-app messages for the bell and the banners on your next visit ("Your video is ready", "Post published", "Instagram needs reconnecting"). V1 sends no emails, so this is how ByteReel tells you things.
@@ -1130,6 +1177,12 @@ Source: the `Notification` shape in API.md §11.3 (+ `ownerId` and `schemaVersio
 
 **Indexes:** `{ ownerId: 1, createdAt: -1 }`: the bell list, newest first; also used for "unread only" (a user has few notifications, so no separate index, Q8).
 
+**As built (F32, 2026-11-28)** (`packages/db/src/notifications.ts`; founder decisions 3–5):
+- **`type`:** `storyboard_ready`, `storyboard_failed`, `video_ready`, `video_failed`, `post_published`, `post_failed`, `approval_invalidated`, `instagram_reconnect` (`NOTIFICATION_TYPES`). `storyboard_failed` / `video_failed` replace the planned `needs_input` / `generate_failed`, which were never written. No field changes (`schemaVersion` 1).
+- **Written by** (always inside the event's own transaction): the plan job's success / failure (`completePlanJob`, `failPlanJob`), the video job's success / failure / "storyboard must change" (`completeGenerateJob`, `endGenerateJob`), a failed storyboard change (`failReviseJob`, type `storyboard_failed`) and a failed caption fix (`endCaptionJob`, type `video_failed`): only when the project was still waiting for that job; a cancel never notifies. F30/F31 post notifications unchanged. `instagram_reconnect` (`projectId: null`) once per expiry (`markConnectionExpired`); reconnecting marks the unread ones read.
+- **Read by** B5 (one `find` on `{ ownerId[, readAt: null] }` sorted `{ createdAt: -1, _id: -1 }`, + `countDocuments` for the unread count, + one owner-scoped `posts` read for the permalinks of `post_published` items) and B1 (`countDocuments { ownerId, readAt: null }`). **B6** `updateMany { ownerId, readAt: null[, _id: { $in }] }` → `readAt` = now.
+- **TTL index `createdAt_ttl`** (`{ createdAt: 1 }`, `expireAfterSeconds: 2592000` = 30 days, feature **F32**): the founder applies it with `npm run db -- indexes --feature F32 --apply`. Until then nothing is deleted (harmless). The bell's footer says "Notifications are kept for 30 days."
+
 ### Compliance (phase A6)
 
 #### 4.25 `deletionRequests`
@@ -1151,7 +1204,7 @@ Source: the `Notification` shape in API.md §11.3 (+ `ownerId` and `schemaVersio
 |---|---|---|---|
 | `_id` | ObjectId | Request id (B3 returns it as `deletionRequestId`) | Auto |
 | `kind` | `account` \| `meta_data` | `account` = the creator deleted their account (B3); `meta_data` = Meta's callback (J2) | Yes |
-| `status` | `pending` \| `completed` \| `failed` \| `cancelled` | Progress; `cancelled` = an admin restored the account within the 30 days | Yes |
+| `status` | `pending` \| `completed` \| `failed` \| `cancelled` | Progress; `cancelled` = the account was restored within the 30 days (the admin page, I6, F34, or `npm run db -- restore-account`) | Yes |
 | `eraseAfter` | date | `account` requests: when the 30-day grace period ends and the erase starts (`requestedAt` + 30 days) | `account` only |
 | `requestedAt`, `completedAt` | date | Timestamps | Auto / No |
 | `confirmationCode` | string `DEL-` + 8 characters | Meta requests only; shown on the public status page | Meta only |
@@ -1160,6 +1213,8 @@ Source: the `Notification` shape in API.md §11.3 (+ `ownerId` and `schemaVersio
 | `error` | `{ code, message }`? | Why it failed (no personal data) | No |
 
 **Rules:** the public status page (J3) returns no personal data. `meta_data` records: when the request completes, `igUserId` is removed, so the record keeps only `{ kind, status, requestedAt, completedAt, confirmationCode }` (needed for Meta's status page). `account` records live only while the deletion is in progress; the erase step deletes them after writing the `deletionLog` entry (6.7).
+
+**As built (F33, 2026-11-29):** `account` records are written by B3 (`requestAccountDeletion`, packages/db/src/account.ts) as `{ kind: "account", status: "pending", ownerId, requestedAt, eraseAfter }`. Two more fields: `logId` (the `deletionLog` id, set once by the erase just before the entry is written, so a repeated erase never writes a second entry) and `cancelledAt` (a restore, `npm run db -- restore-account`, sets `status: "cancelled"` + `cancelledAt`; the account is active again). A cancelled record keeps `ownerId` while the account lives; if the account is deleted again and erased, the erase deletes every `account` record of that owner. No new index: the daily job's lookups (`kind`, `status`, `eraseAfter`) run on a tiny collection.
 
 **Indexes:** **partial** unique `confirmationCode`, created with `partialFilterExpression: { confirmationCode: { $type: "string" } }`, for the status page lookup. Why partial: account-deletion records have no code, and a plain unique index treats every missing field as `null`, so the second record without a code would be refused as a "duplicate".
 
@@ -1199,6 +1254,8 @@ Source: the `Notification` shape in API.md §11.3 (+ `ownerId` and `schemaVersio
 - **Never stored here:** name, email, phone, the creator's own words (topics, notes, scripts), Instagram username or ids, IP addresses, file keys.
 - Topics are not stored: V1 projects have no topic category field, only the creator's own text, which is personal. If a category field is added later, categories (not text) may be added here.
 - Not owner-scoped, so the minimal validator (Q9) doesn't require `ownerId`; it requires `schemaVersion`.
+
+**As built (F33):** written by the erase step (`eraseAccount`) exactly as above; months are India time; `projectsCount` counts all projects (archived too), `videosCount` the `renders`, `postsPublishedCount` the `published` posts, `languagesUsed` the languages of projects that got a video, `aiCostRange` the sum of `providerUsage.estCostInr` (`₹0-100`, `₹100-200`, `₹200-500`, `₹500+`). The id is `acct_` + 8 random characters (letters and digits without look-alikes).
 
 **Indexes:** none (only `_id`). It's small and read rarely.
 ---
@@ -1324,6 +1381,12 @@ The creator deletes their account in Settings (B3, F33) with their password and 
 
 **What is never kept after the 30 days:** name, email, phone, password hash, the creator's topics, notes and scripts, video/audio files, Instagram username or ids, IP addresses.
 
+**As built (F33, 2026-11-29; packages/db/src/account.ts, apps/web/lib/account/, the daily Inngest job):**
+- Step 1 is `requestAccountDeletion` (B3), refused while a post is `publishing` / `outcome_unknown`. Besides the rule above it also moves projects that were on their publish step (`scheduled` / `publish_failed`) back to `video_ready` (as H5 does), cancels the waiting publish jobs of the cancelled scheduled posts, and writes the audit `account.deletion_requested`. Login is refused with `ACCOUNT_CLOSED`.
+- Step 2 runs right after the commit (`deleteInstagramForDeletion`: the connection DOCUMENT is deleted, not only the token) and again in every daily run for any pending deletion (in case the first try failed).
+- Step 3 (restore) is the **Restore** button on `/admin` → Users (I6, F34; audit `account.restored` with `via: admin` and the admin as `actorId`; the panel shows "N days left to restore") or the ops command `npm run db -- restore-account <email> [--apply]` (`via: ops_cli`): the same function (`restoreAccount`), only while `pending` AND before `eraseAfter` (after it: refused, `409 erase_due` on the page); one transaction (request `cancelled` + `cancelledAt`, user `active`, audit). Cancelled posts stay cancelled; Instagram must be connected again. For the founder's own test only: `npm run db -- erase-account-now <email> [--apply]` sets a pending request's `eraseAfter` to now (audit `account.erase_now`).
+- Step 4 is not a separate `delete-account` function: the ONE daily Inngest function (`refresh-instagram-tokens`, shown as **"Daily maintenance"**, 10:30 AM IST, or the event `daily.maintenance.requested`) finds pending requests whose `eraseAfter` has passed (at most 50 per run; with the at most 900 token renewals the run stays under Inngest's 1,000 steps) and erases each in its own step (`eraseAccount`), in this order: the `deletionLog` entry (its id saved on the request first); the R2 folder `users/<ownerId>/` (the store's `deleteUserFolder`: the owner id must be exactly 24 lowercase hex characters, the prefix exactly `users/<24 hex>/`, every listed key must start with it, files deleted one by one; if R2 isn't set up or fails, the step fails BEFORE any MongoDB record goes and the next run tries again); the 13 owner-scoped collections above plus `instagramConnections`; the `allowlist` entry (by email or `signedUpUserId`); the `rateLimits` counters whose id holds the hash of the user id or the email; `providerUsage` (`ownerId`, `projectId`, `jobId` removed, `anonymized: true`); `auditLogs` (entries with `actorId` or `subject.id` = the user: `actorId: null`, `subject.id` and `data` removed, `anonymized: true`); `verification` rows for the user; `session`, `account`, `user`; finally every `account` deletion record of that owner. Only a user still `deleting` is erased (a restored one is skipped). **Code review (2026-11-29):** a failed erase never stops the others: it is recorded on the request (`error: { code, message }`, no personal data) with an audit `account.erase_failed`, and tried again the next day; the R2 folder's own zero-byte marker key (`users/<id>/`) is deleted with the folder; G3 never saves a connection for a user who isn't `active`; the team can delete an account for a user who emailed in with `npm run db -- delete-account <email> [--apply]` (B3's transaction, audit `via: ops_cli`; B3's audit keeps `data.ownerId`, anonymized at the erase).
+
 ### 6.8 Meta data-deletion request
 When someone removes ByteReel in their Instagram settings, Meta calls us (J2, F37). We create a `deletionRequests` record (`kind: meta_data`), then delete the Instagram connection document (token, username, picture), remove Instagram-derived fields on that user's posts (`igContainerId`, `igMediaId`, `permalink`; `approval.igUserId` is replaced by a hash), delete the `publishAttempts` request/response payloads, and invalidate `scheduled` and `publish_failed` posts. The ByteReel account and videos stay (they aren't Meta's data).
 
@@ -1357,8 +1420,8 @@ The checks (is this still the current version? is the job slot free? quota left?
 | 13 | Connect Instagram | G3 · F28 | upsert `instagramConnections` (encrypted token) + if it is a *different* account: `scheduled`/`publish_failed` posts → `approval_invalidated` + notifications + audit `instagram.connected` (the calls to Meta happen first, outside) | A new account connected while posts approved for the old one stay live |
 | 14 | Disconnect Instagram | G4 · F28 | connection token removed, `status = revoked`, `revokedAt` + all `scheduled`/`publish_failed` posts → `approval_invalidated` + notifications + audit | Scheduled posts aimed at an account that is gone |
 | 15 | Meta deauthorize callback | J1 · F37 | connection `revoked`, token removed + `scheduled`/`publish_failed` posts → `approval_invalidated` + notification `instagram_reconnect` + audit | Same as 14 |
-| 16 | Suspend a user (admin) | I6 · F34 | user `suspended` + all sessions deleted + jobs asked to stop + `scheduled`/`publish_failed` posts → `approval_invalidated` | A suspended user still logged in, or their post still publishing |
-| 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days) | A half-deleted account that can still log in or post |
+| 16 | Suspend a user (admin) | I6 · F34 | user `suspended` + all sessions deleted + jobs asked to stop + `scheduled`/`publish_failed` posts → `approval_invalidated`. **As built (F34):** refused while a post is `publishing`/`outcome_unknown` (checked inside); the status write is conditional (`active` → `suspended`) so it conflicts with H2's write on the user; the waiting publish jobs → `cancelled` (+ `job.cancelled` after the commit); `invalidatedReason: account_suspended` + notification; audit `user.suspended` with the reason. Reactivate (`active`, lock cleared, audit) and make-admin (role + audit) are one transaction each | A suspended user still logged in, or their post still publishing |
+| 17 | **Delete account** | B3 · F33 | user `deleting` + all sessions deleted + `scheduled`/`publish_failed` posts `cancelled` + jobs asked to stop + insert `deletionRequests` (with `eraseAfter` = +30 days). **As built (F33):** refused while a post is `publishing`/`outcome_unknown` (checked inside); also the waiting publish jobs → `cancelled`, projects on their publish step → `video_ready`, audit, and the Idempotency-Key answer saved inside | A half-deleted account that can still log in or post |
 | 18 | **A job finishes** (the last step of every background job, and the stuck-job sweeper) | Inngest functions · F15 onwards | job final state (`succeeded`/`failed`/`needs_input`/`cancelled`) + project state + clear `activeJobId` + project pointers (e.g. `currentPlanVersionId`, `currentRenderId`) + notification. A short transaction: only these few writes | A finished job while the project still shows "working" forever, or a new video the project doesn't point to |
 
 ### 7.3 Other safety tools (no transaction needed)
@@ -1407,13 +1470,14 @@ Long work runs in background steps (Inngest), each saved as it finishes: making 
 | `instagramConnections` | `ownerId` | Yes | One connection per user | ARCH §8.11 |
 | `instagramConnections` | `igUserId` where `status = active` (partial) | Yes | One ByteReel user per Instagram account | ARCH §8.11 |
 | `instagramConnections` | `{ status, tokenExpiresAt }` | No | Daily token refresh | ARCH §8.11 |
-| `posts` | `publishKey` | Yes | One approval publishes at most once | ARCH §8.12 |
+| `posts` | `publishKey` | Yes | One post document per approval (never-twice itself: post state, publish claim, unconfirmed rule) | ARCH §8.12 |
 | `posts` | `{ ownerId, createdAt: -1 }` | No | A user's posts | ARCH §8.12 |
 | `posts` | `{ state, scheduledAt }` | No | Find posts that are due | ARCH §8.12 |
 | `posts` | `projectId` where `state` ∈ {`scheduled`, `publishing`, `outcome_unknown`} (partial) | Yes | One live post per project | ARCH §8.12 + API A-14 (Q5) |
 | `providerUsage` | `{ at: -1 }`, `{ ownerId, at: -1 }`, `{ provider, at: -1 }` | No | Spend totals by time, user, service | ARCH §8.14 |
 | `publishAttempts` | `postId` | No | A post's attempts; Meta data deletion | Q8 |
 | `notifications` | `{ ownerId, createdAt: -1 }` | No | The bell list (also unread only) | Q8 |
+| `notifications` | `createdAt` TTL (`expireAfterSeconds: 2592000`, 30 days; feature F32) | No | Old notifications delete themselves (read or not) | F32 (founder 2026-11-28) |
 | `deletionRequests` | `confirmationCode`, **partial**: only where it is a string (`$type: "string"`) | Yes | Meta status page lookup; account-deletion records have no code (missing = `null` would clash) | Decided (Q8) |
 | `captionOverrides`, `auditLogs`, `settings` | none in V1 | | Reached by `_id`, or not searched yet | Q8 |
 
@@ -1502,9 +1566,10 @@ A collection appears in Atlas the first time something is written to it (or when
 | F23 | `speechArtifacts` (with the paid `audio` bytes until uploaded), `providerUsage` rows with `provider: "elevenlabs"`, `renders` (files in R2: `users/{ownerId}/speech/…`, `users/{ownerId}/projects/{projectId}/renders/{renderId}/…`); `jobs` of type `generate`; `usageCounters` kinds `videos`, `voiceChars` and the one app-wide `appVoiceChars` counter. Indexes: `npm run db -- indexes --feature F23 --apply` (before making the first video: the speech lock needs the unique one) |
 | F25 | `captionOverrides` |
 | F27 | `settings`; the remaining limits in `usageCounters` (videos, voice characters) start being enforced (projects/day is enforced since F12, `projects.planRequestCount` since F15) |
-| F28 | `instagramConnections` |
+| F28 | `instagramConnections`; `auditLogs` entries `instagram.connected` / `instagram.disconnected`. Indexes: `npm run db -- indexes --feature F28 --apply` (before the first connect) |
+| F29 | `projects.captionDraft` (new optional field, no new collection, **no new index**); `providerUsage` rows with `operation: "caption"` |
 | F30, F31 | `posts`, `publishAttempts` |
-| F32 | `notifications` |
+| F32 | `notifications` read by the bell (B5/B6) and new kinds written by the job endings; `instagramConnections` renewed daily (`accessToken`, `tokenExpiresAt`, `lastRefreshedAt`; `status: "expired"` when the token dies); `auditLogs` `instagram.token_refreshed` / `instagram.token_expired`. Index: `npm run db -- indexes --feature F32 --apply` (the 30-day TTL on `notifications.createdAt`) |
 | F33 | `deletionRequests` (account deletion), `deletionLog` (anonymous record written after the 30 days) |
 | F35 | `verification` (reset links) |
 | F36 | `settings` edits from the admin page |
@@ -1591,5 +1656,5 @@ These were the gaps and contradictions in the source documents. **Decided 2026-1
 **Q10 — decided (2026-11-13).** The founder wants to keep records of deleted accounts. Final rule (6.7): a 30-day soft delete, then personal data is erased and an anonymous `deletionLog` entry (4.26) is kept forever. Keeping the personal data itself was ruled out because the DPDP Act requires erasure on request and Meta requires deleting Instagram data.
 
 **Open items for later features (not questions for now)**
-- **F30/F31:** check the Inngest free plan's maximum sleep for posts scheduled up to 75 days ahead; fallback: a small cron that uses the `posts { state, scheduledAt }` index (4.22).
+- ~~**F30/F31:** check the Inngest free plan's maximum sleep for posts scheduled up to 75 days ahead; fallback: a small cron that uses the `posts { state, scheduledAt }` index (4.22).~~ **Settled (F31, founder 2026-11-26):** scheduling is limited to 7 days (the free plan's longest sleep); no cron.
 - **F05:** read the current M0 limits (connections, operations per second, data transfer) on Atlas (§9), and choose the Atlas region together with the Vercel function region (§2.1).

@@ -31,6 +31,27 @@ export const VIDEO_GENERATE_REQUESTED = "video.generate.requested";
 /** Event that starts a caption-fix re-render (API.md F4, E2; F25). Carries ids only. */
 export const VIDEO_RECAPTION_REQUESTED = "video.recaption.requested";
 
+/** Event that starts publishing a post (API.md H2, H6; F30). Carries ids only (+ postId). */
+export const POST_PUBLISH_REQUESTED = "post.publish.requested";
+
+/** F31: a waiting job was cancelled (H5 Cancel schedule): stops its sleeping run (`cancelOn`). Carries `{ jobId }`. */
+export const JOB_CANCELLED = "job.cancelled";
+
+/**
+ * F32: renew the Instagram tokens now (the daily `refresh-instagram-tokens` job's second trigger: the
+ * automated test and the Inngest Dev Server's "Send event" can run it without waiting a day). No data.
+ */
+export const INSTAGRAM_TOKENS_REFRESH_REQUESTED = "instagram.tokens.refresh.requested";
+
+/**
+ * F33: run the whole daily maintenance job now (token renewal + the day-30 account erase). Same function
+ * as the cron; for tests, or "Send event" in the Inngest Dev Server after `npm run db -- erase-account-now`.
+ */
+export const DAILY_MAINTENANCE_REQUESTED = "daily.maintenance.requested";
+
+/** F32: when the daily token renewal runs: 10:30 AM India time (a time the founder's computer is usually on; any time works on the server). */
+export const INSTAGRAM_TOKENS_REFRESH_CRON = "TZ=Asia/Kolkata 30 10 * * *";
+
 /**
  * Only ONE video job step runs at a time across the whole app (F23, founder 2026-11-15), shared by
  * `generate-video` and `fix-captions` (F25: a caption fix re-renders the video): renders run

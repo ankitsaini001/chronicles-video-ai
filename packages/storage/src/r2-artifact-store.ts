@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { r2Endpoint, redactR2, type R2Config } from "./config";
 import { attachmentContentDisposition } from "./content-disposition";
-import { assertStorageKey, type StorageKey } from "./keys";
+import { assertStorageKey, isObjectIdString, type StorageKey } from "./keys";
 
 /** Presigned link lifetimes (ARCHITECTURE §9): 15 min for the browser, at most 2 h (Instagram fetch, D5). */
 export const DEFAULT_PRESIGN_TTL_SECONDS = 900;
@@ -82,7 +82,7 @@ export function checkTtlSeconds(ttlSeconds: number | undefined): number {
 
 // ---------- errors ----------
 
-export type StorageOperation = "checkBucket" | "put" | "get" | "head" | "presign";
+export type StorageOperation = "checkBucket" | "put" | "get" | "head" | "presign" | "list" | "delete";
 export type StorageErrorCode = "already_exists" | "access_denied" | "bucket_not_found" | "timeout" | "network" | "failed";
 
 const PLAIN: Record<StorageErrorCode, string> = {
@@ -273,6 +273,43 @@ export class R2ArtifactStore {
   }
 
   /**
+   * F33 account erase (DATABASE.md §6.7 step 4): delete EVERY file in one user's folder `users/<ownerId>/`
+   * and return how many were deleted. Safe to repeat (an empty folder deletes nothing).
+   * Guards: the owner id must be exactly 24 lowercase hex characters, the prefix must be exactly
+   * `users/<24 hex>/` (never anything broader, never the bucket root), and every listed key must start
+   * with that prefix, else nothing more is deleted (UnsafeDeletePrefixError).
+   */
+  async deleteUserFolder(ownerId: string): Promise<number> {
+    const prefix = userFolderPrefix(ownerId);
+    let deleted = 0;
+    let token: string | undefined;
+    do {
+      let page;
+      try {
+        page = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, MaxKeys: 1000, ...(token ? { ContinuationToken: token } : {}) }));
+      } catch (error) {
+        throw this.wrap("list", error);
+      }
+      const keys = (page.Contents ?? []).map((o) => o.Key).filter((k): k is string => typeof k === "string");
+      // Every key must be inside the folder; the folder's own zero-byte marker (`users/<id>/`, made by some
+      // upload tools) is inside it too and is deleted with it (code review SHOULD 1).
+      for (const key of keys) if (!key.startsWith(prefix)) throw new UnsafeDeletePrefixError();
+      // One at a time, a few in parallel: plain DeleteObject needs no checksum header (R2 compatibility).
+      for (let i = 0; i < keys.length; i += 8) {
+        const batch = keys.slice(i, i + 8);
+        try {
+          await Promise.all(batch.map((Key) => this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key }))));
+        } catch (error) {
+          throw this.wrap("delete", error);
+        }
+        deleted += batch.length;
+      }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return deleted;
+  }
+
+  /**
    * A private, time-limited GET link (default 15 min, at most 2 h). Call it only after the
    * ownership check. With `downloadFilename` the browser downloads instead of playing.
    */
@@ -294,4 +331,22 @@ export class R2ArtifactStore {
       throw this.wrap("presign", error);
     }
   }
+}
+
+/** A user-folder delete was asked for something other than exactly `users/<24 hex>/` (nothing was deleted by this call's check). */
+export class UnsafeDeletePrefixError extends Error {
+  constructor() {
+    super("Refused: only a single user's folder users/<24 hex characters>/ may be deleted.");
+    this.name = "UnsafeDeletePrefixError";
+  }
+}
+
+const USER_FOLDER = /^users\/[0-9a-f]{24}\/$/;
+
+/** `users/<ownerId>/` for a valid owner id, else UnsafeDeletePrefixError (F33 erase guard). */
+export function userFolderPrefix(ownerId: string): string {
+  if (!isObjectIdString(ownerId)) throw new UnsafeDeletePrefixError();
+  const prefix = `users/${ownerId}/`;
+  if (!USER_FOLDER.test(prefix)) throw new UnsafeDeletePrefixError();
+  return prefix;
 }

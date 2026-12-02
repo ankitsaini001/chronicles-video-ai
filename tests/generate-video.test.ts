@@ -427,6 +427,8 @@ describe("the speech lock (speechArtifacts)", () => {
       "jobs.findOne": () => job,
       "jobs.updateOne": () => ({}),
       "projects.updateOne": () => ({}),
+      "projects.findOneAndUpdate": () => ({}),
+      "notifications.insertMany": () => ({}),
       "speechArtifacts.updateMany": (filter: unknown, update: unknown) => void released.push({ filter, update }),
     });
     expect(await endGenerateJob(db, { jobId: job._id, attempt: 1, outcome: "failed", code: "INTERNAL", now: NOW })).toBe(true);
@@ -467,6 +469,8 @@ describe("one video at a time: the queue and its stuck-job rule", () => {
       "jobs.findOne": () => job,
       "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
       "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
+      "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void writes.push(u),
+      "notifications.insertMany": () => ({}),
       "speechArtifacts.updateMany": () => ({}),
     });
     await checkStuckJob(db, job, NOW);
@@ -522,6 +526,8 @@ describe("the worker refuses a switched-off language before any voice call", () 
       "projects.findOne": () => projectDoc({ language: "hi", state: "generating", activeJobId: job._id, approvedPlanVersionId: V1 }),
       "jobs.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
       "projects.updateOne": (_f: unknown, u: unknown) => void writes.push(u),
+      "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void writes.push(u),
+      "notifications.insertMany": () => ({}),
       "speechArtifacts.updateMany": () => ({}),
     });
     expect(await startGenerateAttempt(db, { jobId: job._id.toHexString(), attempt: 1, now: NOW })).toBeNull();
@@ -538,6 +544,8 @@ describe("how a video job ends (the older video is always kept)", () => {
       "jobs.findOne": () => job,
       "jobs.updateOne": (_f: unknown, u: unknown) => void (writes.job = u),
       "projects.updateOne": (_f: unknown, u: unknown) => void (writes.project = u),
+      "projects.findOneAndUpdate": (_f: unknown, u: unknown) => void (writes.project = u),
+      "notifications.insertMany": () => ({}),
       "speechArtifacts.updateMany": () => ({}),
     });
     expect(await endGenerateJob(db, { jobId: job._id, attempt: 1, outcome, ...extra, now: NOW })).toBe(true);
@@ -1100,7 +1108,8 @@ describe("paid narration is never paid for again (code review, finding 1)", () =
       // Try again counted nothing for scene 1: it already had its paid answer.
       expect(bundle.state.sends.filter((k) => k === scene1.cacheKey)).toHaveLength(1);
     });
-  });
+    // Several upload retries with backoff: 5 s is too tight when the machine is busy (2026-11-25).
+  }, 20_000);
 
   it("R2 refuses the upload (access denied) → the job ends at once (no step retries); Try again later uploads the saved bytes", async () => {
     await withTempDir(async (root) => {

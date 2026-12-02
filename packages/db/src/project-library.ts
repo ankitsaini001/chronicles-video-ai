@@ -1,10 +1,11 @@
-import { type Db, type Filter, ObjectId, type UpdateFilter } from "mongodb";
+import { type ClientSession, type Db, type Filter, ObjectId, type UpdateFilter } from "mongodb";
 import { isTerminal, JOBS_COLLECTION, type JobDocument, type JobState, type JobType } from "./jobs";
 import { decodeCursor, encodeCursor, InvalidCursorError } from "./plan-versions";
 import {
   currentStepOf,
   displayStateOf,
   getOwnedProject,
+  POST_OPEN_PROJECT_STATES,
   ProjectActionError,
   PROJECTS_COLLECTION,
   type Language,
@@ -13,6 +14,7 @@ import {
   type ProjectStep,
   type VoiceGender,
 } from "./projects";
+import { cancelOpenPosts, POSTS_COLLECTION, toPostSummary, type PostDocument, type PostSummaryResource } from "./post-approval";
 import { rendersForCards } from "./renders";
 
 // "My videos" (F21; docs/API.md C1, C4 rename, C5 archive; DATABASE.md §4.8, §6.6).
@@ -60,7 +62,8 @@ export type ProjectSummaryResource = {
   state: ProjectState;
   currentStep: ProjectStep;
   thumbnailUrl: string | null;
-  latestPost: null;
+  /** F31: the newest post of a `scheduled` project (its time and whether it still needs approval); null otherwise. */
+  latestPost: PostSummaryResource | null;
   activeJobType: JobType | null;
   activeJobState: JobState | null;
   stateVersion: number;
@@ -73,7 +76,13 @@ export type ProjectSummaryResource = {
 /** The card's video: a short-lived thumbnail link and the storyboard version it was made from (F23). */
 export type CardVideo = { thumbnailUrl: string | null; planVersionId: ObjectId };
 
-export function toProjectSummary(doc: ProjectDocument, activeJobType: JobType | null, activeJobState: JobState | null = null, video: CardVideo | null = null): ProjectSummaryResource {
+export function toProjectSummary(
+  doc: ProjectDocument,
+  activeJobType: JobType | null,
+  activeJobState: JobState | null = null,
+  video: CardVideo | null = null,
+  latestPost: Pick<PostDocument, "_id" | "state" | "mode" | "scheduledAt" | "permalink"> | null = null,
+): ProjectSummaryResource {
   return {
     id: doc._id.toHexString(),
     title: doc.title,
@@ -84,7 +93,7 @@ export function toProjectSummary(doc: ProjectDocument, activeJobType: JobType | 
     // The current video's thumbnail (F23; a 15-minute presigned link, issued after the owner check);
     // posts arrive with publishing (F30).
     thumbnailUrl: video?.thumbnailUrl ?? null,
-    latestPost: null,
+    latestPost: latestPost ? toPostSummary(latestPost) : null,
     activeJobType: doc.activeJobId ? activeJobType : null,
     activeJobState: doc.activeJobId ? activeJobState : null,
     stateVersion: doc.stateVersion,
@@ -150,6 +159,28 @@ export async function listProjects(
     }
     if (changed) return listProjects(db, ownerId, page, undefined, thumbnailUrl);
   }
+  // F31: the newest post of each `scheduled` project (the card shows its time). Its sleeping job is
+  // not the active job, so the stuck-job rule (the missed rule after its time + 1 hour) runs here too,
+  // once its time has passed.
+  const scheduledIds = items.filter((d) => d.state === "scheduled").map((d) => d._id);
+  const newestPosts = new Map<string, PostDocument>();
+  if (scheduledIds.length) {
+    const found = await db
+      .collection<PostDocument>(POSTS_COLLECTION)
+      .find({ ownerId: new ObjectId(ownerId), projectId: { $in: scheduledIds } }, { projection: { caption: 0, approval: 0 } })
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    for (const post of found) if (!newestPosts.has(post.projectId.toHexString())) newestPosts.set(post.projectId.toHexString(), post);
+    if (refreshJob) {
+      let changed = false;
+      for (const post of newestPosts.values()) {
+        if (post.state !== "scheduled" || !post.jobId || !post.scheduledAt || post.scheduledAt.getTime() > Date.now()) continue;
+        const job = await db.collection<JobDocument>(JOBS_COLLECTION).findOne({ _id: post.jobId, ownerId: new ObjectId(ownerId), state: "queued" });
+        if (job && (await refreshJob(job)).state !== job.state) changed = true;
+      }
+      if (changed) return listProjects(db, ownerId, page, undefined, thumbnailUrl);
+    }
+  }
   const jobOf = (id: ObjectId | null) => (id ? (jobs.find((j) => j._id.equals(id)) ?? null) : null);
   const renderIds = items.flatMap((d) => (d.currentRenderId ? [d.currentRenderId] : []));
   const renders = await rendersForCards(db, new ObjectId(ownerId), renderIds);
@@ -167,7 +198,7 @@ export async function listProjects(
   return {
     items: items.map((d) => {
       const job = jobOf(d.activeJobId);
-      return toProjectSummary(d, job?.type ?? null, job?.state ?? null, d.currentRenderId ? (videos.get(d.currentRenderId.toHexString()) ?? null) : null);
+      return toProjectSummary(d, job?.type ?? null, job?.state ?? null, d.currentRenderId ? (videos.get(d.currentRenderId.toHexString()) ?? null) : null, newestPosts.get(d._id.toHexString()) ?? null);
     }),
     nextCursor: docs.length > page.limit && last ? encodeCursor({ u: last.updatedAt.toISOString(), i: last._id.toHexString(), t: tabKey }) : null,
   };
@@ -188,13 +219,15 @@ const stale = (expected: number, current: number) =>
  * One guarded change to one project: the owner's, the stateVersion the browser saw, no job
  * running, plus `check` (the action's own state rule). One conditional update, so it is
  * all-or-nothing; if the project changed between the read and the write, the reason is reported
- * from the current document and nothing is written.
+ * from the current document and nothing is written. `alsoInTransaction` (F30): when it returns a
+ * function for this project, the update and that function's writes run in ONE transaction.
  */
 async function guardedUpdate(
   db: Db,
   input: { ownerId: string; projectId: string; expectedStateVersion: number },
   check: (project: ProjectDocument) => void,
   update: (project: ProjectDocument) => UpdateFilter<ProjectDocument>,
+  alsoInTransaction?: (project: ProjectDocument) => ((session: ClientSession) => Promise<unknown>) | null,
 ): Promise<ProjectDocument> {
   const verify = (project: ProjectDocument) => {
     if (project.state === "archived") throw new ProjectActionError("INVALID_STATE", "This video is archived.", { state: project.state });
@@ -205,9 +238,22 @@ async function guardedUpdate(
   const project = await getOwnedProject(db, input.ownerId, input.projectId);
   if (!project) throw notFound();
   verify(project);
-  const updated = await db
-    .collection<ProjectDocument>(PROJECTS_COLLECTION)
-    .findOneAndUpdate({ _id: project._id, ownerId: project.ownerId, state: project.state, activeJobId: null, stateVersion: input.expectedStateVersion }, update(project), { returnDocument: "after" });
+  const filter = { _id: project._id, ownerId: project.ownerId, state: project.state, activeJobId: null, stateVersion: input.expectedStateVersion };
+  const extra = alsoInTransaction?.(project) ?? null;
+  let updated: ProjectDocument | null = null;
+  if (!extra) {
+    updated = await db.collection<ProjectDocument>(PROJECTS_COLLECTION).findOneAndUpdate(filter, update(project), { returnDocument: "after" });
+  } else {
+    const session = db.client.startSession();
+    try {
+      await session.withTransaction(async () => {
+        updated = await db.collection<ProjectDocument>(PROJECTS_COLLECTION).findOneAndUpdate(filter, update(project), { returnDocument: "after", session });
+        if (updated) await extra(session);
+      });
+    } finally {
+      await session.endSession();
+    }
+  }
   if (updated) return updated;
   const current = await getOwnedProject(db, input.ownerId, input.projectId);
   if (!current) throw notFound();
@@ -229,8 +275,9 @@ export function renameProject(db: Db, input: { ownerId: string; projectId: strin
  * C5 archive (API.md C5, DATABASE.md §6.6, F21): a soft delete. `state = archived`, `archivedAt`,
  * `stateBeforeArchive` kept, +1 stateVersion. Nothing is deleted (MongoDB or R2). Refused while a
  * job runs (409 JOB_ALREADY_RUNNING; there is no job cancel yet, E3) and while a post is being
- * published (409 INVALID_STATE). No posts exist yet: F30 MUST cancel a `scheduled` /
- * `publish_failed` post in the same transaction (DATABASE.md §7.2 #12).
+ * published (409 INVALID_STATE: the project is `publishing` while its post is `publishing` or
+ * `outcome_unknown`). F30: a `scheduled` / `publish_failed` post → `cancelled` in the SAME
+ * transaction (DATABASE.md §7.2 #12), so it can never be published or retried.
  */
 export function archiveProject(db: Db, input: { ownerId: string; projectId: string; expectedStateVersion: number; now?: Date }): Promise<ProjectDocument> {
   const now = input.now ?? new Date();
@@ -243,6 +290,7 @@ export function archiveProject(db: Db, input: { ownerId: string; projectId: stri
       }
     },
     (project) => ({ $set: { state: "archived", stateBeforeArchive: project.state, archivedAt: now, updatedAt: now }, $inc: { stateVersion: 1 } }),
+    (project) => (POST_OPEN_PROJECT_STATES.includes(project.state) ? (session) => cancelOpenPosts(db, session, { ownerId: project.ownerId, projectId: project._id, now }) : null),
   );
 }
 

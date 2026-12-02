@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { RateLimitResult, RateLimitRule } from "@bytereel/db";
+import { isStaffRole } from "@bytereel/db/roles";
 import { isSameOrigin } from "../auth/handler";
 import type { SessionUser } from "../auth/session";
 
@@ -13,14 +14,18 @@ import type { SessionUser } from "../auth/session";
 // Kept free of Next.js and of the real database so the tests can run it with fakes
 // (lib/api/server.ts builds the real dependencies).
 //
+// F34: `access` (every /api/v1/admin/*), checked right after the session, before the rate limit and the
+// body: `staff` = manager or admin (I1–I6, I13–I15), `admin` = admins only (I16 change a role). Anyone else
+// signed in → 403 FORBIDDEN, details.reason "admin_only" (a creator: "You don't have access to this page.";
+// a manager on an admin-only endpoint: "Only an admin can do this.").
 // Still to add when the first endpoint needs it (F11 review):
 //   - Origin check opt-out, only for the Meta callbacks / anonymous J3 (verified by signature)
-//   - admin role check for /api/v1/admin/* → 403 FORBIDDEN, details.reason "admin_only"
 
 export type ApiErrorCode =
   | "UNAUTHENTICATED"
   | "FORBIDDEN"
   | "NOT_FOUND"
+  | "ALREADY_EXISTS"
   | "INVALID_INPUT"
   | "PAYLOAD_TOO_LARGE"
   | "IDEMPOTENCY_KEY_REUSED"
@@ -31,6 +36,8 @@ export type ApiErrorCode =
   | "QUOTA_EXCEEDED"
   | "APPROVAL_STALE"
   | "APPROVAL_REQUIRED"
+  | "INSTAGRAM_NOT_CONNECTED"
+  | "INSTAGRAM_TOKEN_EXPIRED"
   | "SPEND_CEILING"
   | "PLAN_INVALID"
   | "LANGUAGE_UNAVAILABLE"
@@ -43,6 +50,10 @@ export type ApiErrorCode =
 export const API_MESSAGES = {
   UNAUTHENTICATED: "Please log in again.",
   FORBIDDEN_ORIGIN: "Please reload the page and try again.",
+  /** F34: a creator calling /api/v1/admin/* (API.md §14.9). */
+  ADMIN_ONLY: "You don't have access to this page.",
+  /** F34: a manager calling an admin-only endpoint (I16). */
+  ADMIN_ROLE_ONLY: "Only an admin can do this.",
   INVALID_INPUT: "Please check the highlighted fields.",
   /** A request the page itself builds is wrong (Content-Type, Idempotency-Key, not JSON). */
   INVALID_REQUEST: "Please reload the page and try again.",
@@ -137,17 +148,32 @@ export interface ApiEndpoint<B = undefined> {
   /** API.md §6: an `Idempotency-Key` header is required; repeats replay the first answer. */
   idempotent?: boolean;
   /**
+   * F34: who may call it. `staff`: managers and admins (I1–I6, I13–I15); `admin`: admins only (I16).
+   * Anyone else signed in → 403 FORBIDDEN `admin_only`. Every /api/v1/admin/* route sets it (a unit test
+   * checks the route files).
+   */
+  access?: EndpointAccess;
+  /**
+   * F33 (B3): the part of the body that makes up the Idempotency-Key fingerprint (default: all of it).
+   * B3 leaves the password out, so no hash of a password is ever stored in `idempotencyKeys`.
+   */
+  fingerprintBody?: (body: unknown) => unknown;
+  /**
    * The endpoint's work. Return a plain value (sent as 200 JSON), an `ApiResult` (another status),
    * or a ready Response (not for idempotent endpoints). Throw `ApiProblem` for a documented error.
    */
   handle: (context: ApiContext<B>) => Promise<unknown>;
 }
 
-/** A success answer with a status other than 200 (e.g. 201 Created). */
+/**
+ * A success answer with a status other than 200 (e.g. 201 Created). `headers` (F33: B3 clears the
+ * session cookie) are sent with this answer only, never saved for an idempotent replay.
+ */
 export class ApiResult {
   constructor(
     readonly status: number,
     readonly body: unknown,
+    readonly headers: readonly [string, string][] = [],
   ) {}
 }
 
@@ -165,6 +191,15 @@ export class ApiProblem extends Error {
   }
 }
 
+export type EndpointAccess = "staff" | "admin";
+
+/** May this role use an endpoint with this `access`? (No `access`: any signed-in user.) */
+export function roleAllows(access: EndpointAccess | undefined, role: SessionUser["role"]): boolean {
+  if (access === "admin") return role === "admin";
+  if (access === "staff") return isStaffRole(role);
+  return true;
+}
+
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 /** Runs one /api/v1 request through the shared pipeline. */
@@ -179,6 +214,9 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     const user = await deps.getUser(request);
     if (!user) return apiError(401, "UNAUTHENTICATED", API_MESSAGES.UNAUTHENTICATED, requestId);
+    if (!roleAllows(endpoint.access, user.role)) {
+      return apiError(403, "FORBIDDEN", user.role === "manager" ? API_MESSAGES.ADMIN_ROLE_ONLY : API_MESSAGES.ADMIN_ONLY, requestId, { details: { reason: "admin_only" } });
+    }
 
     const limit = await deps.hitRateLimit(endpoint.rateLimit, user.id);
     if (!limit.allowed) {
@@ -218,7 +256,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     if (idempotencyKey !== null) {
       if (!deps.idempotency) throw new Error("This endpoint needs an idempotency store.");
-      const fingerprint = requestFingerprint(request.method, new URL(request.url).pathname, rawBody);
+      const fingerprint = requestFingerprint(request.method, new URL(request.url).pathname, endpoint.fingerprintBody ? endpoint.fingerprintBody(rawBody) : rawBody);
       const begin = await deps.idempotency.begin(user.id, idempotencyKey, fingerprint);
       if (begin.kind === "reused") return apiError(422, "IDEMPOTENCY_KEY_REUSED", API_MESSAGES.IDEMPOTENCY_KEY_REUSED, requestId);
       if (begin.kind === "in_progress") return apiError(409, "IDEMPOTENCY_IN_PROGRESS", API_MESSAGES.IDEMPOTENCY_IN_PROGRESS, requestId);
@@ -233,6 +271,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     let status: number;
     let payload: unknown;
+    let extraHeaders: readonly [string, string][] = [];
     try {
       const result = await endpoint.handle({ request, user, requestId, body, idempotencyLock: lock });
       if (result instanceof Response) {
@@ -244,6 +283,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
         return response;
       }
       [status, payload] = result instanceof ApiResult ? [result.status, result.body] : [200, result];
+      if (result instanceof ApiResult) extraHeaders = result.headers;
     } catch (error) {
       if (!(error instanceof ApiProblem)) throw error;
       if (lock !== null) {
@@ -263,7 +303,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
       await deps.idempotency!.finish(lock, status, payload);
       lock = null;
     }
-    return apiJson(payload, requestId, status);
+    return apiJson(payload, requestId, status, extraHeaders);
   } catch (error) {
     logError(`API ${request.method} ${new URL(request.url).pathname} failed (request ${requestId}).`, error);
     // API.md §6: 5xx answers are not saved, so the client may retry with the same key.
@@ -363,8 +403,11 @@ export function canonicalJson(value: unknown): string {
 }
 
 /** A success answer (API.md §2: the resource itself, no wrapper). */
-export function apiJson(body: unknown, requestId: string, status = 200): Response {
-  return Response.json(body, { status, headers: commonHeaders(requestId) });
+export function apiJson(body: unknown, requestId: string, status = 200, extraHeaders: readonly [string, string][] = []): Response {
+  const headers = new Headers(commonHeaders(requestId));
+  // append, not set: two Set-Cookie headers must both be sent.
+  for (const [name, value] of extraHeaders) headers.append(name, value);
+  return Response.json(body, { status, headers });
 }
 
 /** An error answer in the /api/v1 envelope (API.md §4.1). */

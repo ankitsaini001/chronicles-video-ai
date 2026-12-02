@@ -9,6 +9,7 @@ import {
   getMongoClient,
   INDEXES,
   indexesForFeatures,
+  NOTIFICATION_RETENTION_SECONDS,
   readDbConfig,
   redactConnectionString,
 } from "@bytereel/db";
@@ -156,10 +157,16 @@ describe("index list", () => {
     const find = (c: string, n: string) => INDEXES.find((i) => i.collection === c && i.name === n);
     expect(find("user", "email_unique")?.options.unique).toBe(true);
     expect(find("session", "token_unique")?.options.unique).toBe(true);
-    // Expiry indexes delete at `expiresAt` (0 s); click records live 24 hours after createdAt (API.md §6).
+    // Expiry indexes delete at `expiresAt` (0 s); click records live 24 hours after createdAt (API.md §6);
+    // notifications 30 days after createdAt (F32).
+    const ttl: Record<string, number> = { idempotencyKeys: 86400, notifications: NOTIFICATION_RETENTION_SECONDS };
     for (const i of INDEXES.filter((x) => x.name.endsWith("_ttl"))) {
-      expect(i.options.expireAfterSeconds).toBe(i.collection === "idempotencyKeys" ? 86400 : 0);
+      expect(i.options.expireAfterSeconds).toBe(ttl[i.collection] ?? 0);
     }
+    expect(NOTIFICATION_RETENTION_SECONDS).toBe(30 * 24 * 60 * 60);
+    expect(indexesForFeatures(["F32"]).map((i) => `${i.collection}.${i.name} ${JSON.stringify(i.keys)} ${JSON.stringify(i.options)}`)).toEqual([
+      'notifications.createdAt_ttl {"createdAt":1} {"expireAfterSeconds":2592000}',
+    ]);
   });
 
   it("has the F12 indexes (DATABASE.md §8: projects, idempotencyKeys, usageCounters)", () => {
@@ -206,6 +213,25 @@ describe("npm run db (command)", () => {
     const out: string[] = [];
     expect(await runDbCommand(["indexes", "--feature", "F99", "--apply"], (l) => out.push(...l), { MONGODB_URI: GOOD })).toBe(2);
     expect(out.join("\n")).toContain("Unknown feature F99");
+  });
+
+  it("F30 ops clear-unconfirmed-post: refuses bad input before connecting (id, exactly one outcome, an instagram.com link)", async () => {
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      return { code: await runDbCommand(["clear-unconfirmed-post", ...argv], (l) => out.push(...l), { MONGODB_URI: GOOD }), text: out.join("\n") };
+    };
+    const id = "67330f109f1e4b2a7c0d6f01";
+    expect((await run(["not-an-id", "--not-posted"])).text).toContain("needs exactly one post id");
+    expect((await run([id])).text).toContain("Give exactly one of --published <link> or --not-posted");
+    expect((await run([id, "--not-posted", "--published", "https://www.instagram.com/reel/abc/"])).code).toBe(2);
+    const badLink = await run([id, "--published", "https://evil.example/reel/abc/"]);
+    expect(badLink.code).toBe(2);
+    expect(badLink.text).toContain("instagram.com");
+    expect((await run([id, "--not-posted", "--force"])).code).toBe(2);
+    // Valid input reaches the database step (here: no settings → explained, nothing sent).
+    const out: string[] = [];
+    expect(await runDbCommand(["clear-unconfirmed-post", id, "--not-posted"], (l) => out.push(...l), {})).toBe(1);
+    expect(out.join("\n")).toContain("nothing was sent to MongoDB");
   });
 
   it("rejects an unknown option with the usage text (no crash)", async () => {

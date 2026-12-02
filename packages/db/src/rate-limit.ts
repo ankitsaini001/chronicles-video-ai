@@ -20,7 +20,7 @@ export interface RateLimitRule {
   windowSeconds: number;
 }
 
-/** The auth limits from API.md §3.7. A5/A6 limits come with F33/F35. */
+/** The auth limits from API.md §3.7. The A5 limit came with F33; A6 comes with F35. */
 export const AUTH_RATE_LIMITS = {
   /** A1 sign-up: 5 requests per 15 minutes per IP address. */
   signUpPerIp: { name: "signup-ip", limit: 5, windowSeconds: 15 * 60 },
@@ -30,6 +30,8 @@ export const AUTH_RATE_LIMITS = {
   signInPerEmail: { name: "signin-email", limit: 5, windowSeconds: 15 * 60 },
   /** A4 get-session: 120 requests per minute per IP address. */
   getSessionPerIp: { name: "session-ip", limit: 120, windowSeconds: 60 },
+  /** A5 change password: 5 attempts per 15 minutes per signed-in user (F33). */
+  changePasswordPerUser: { name: "change-password-user", limit: 5, windowSeconds: 15 * 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 /** The /api/v1 limits from API.md §10.3, per signed-in user. More arrive with each endpoint. */
@@ -52,6 +54,26 @@ export const API_RATE_LIMITS = {
   captionFixesPerUser: { name: "caption-fixes", limit: 10, windowSeconds: 60 * 60 },
   /** E2 retry (later E3 cancel): 30 per hour, one shared counter (F15). */
   jobActionsPerUser: { name: "job-actions", limit: 30, windowSeconds: 60 * 60 },
+  /** G2 start connecting Instagram: 10 per hour (F28). */
+  instagramConnectPerUser: { name: "instagram-connect", limit: 10, windowSeconds: 60 * 60 },
+  /** G3 the Instagram callback: 20 per hour, counted after the state check, before any call to Instagram (F28 review). */
+  instagramCallbackPerUser: { name: "instagram-callback", limit: 20, windowSeconds: 60 * 60 },
+  /** G4 disconnect Instagram: 30 per hour (F28; API.md §10.3 "other writes"). */
+  instagramDisconnectPerUser: { name: "instagram-disconnect", limit: 30, windowSeconds: 60 * 60 },
+  /** H1 AI caption suggestions: 10 per hour (F29; plus the project's 20 AI requests). */
+  captionSuggestionsPerUser: { name: "caption-suggestions", limit: 10, windowSeconds: 60 * 60 },
+  /** H7 save the caption draft (autosave while typing, ~1.5 s after the last key): 60 per minute (F29). */
+  captionDraftPerUser: { name: "caption-draft", limit: 60, windowSeconds: 60 },
+  /** H2 publish / schedule, H5 cancel, H6 retry: 10 per hour, one shared counter (F30). */
+  publishPerUser: { name: "publish", limit: 10, windowSeconds: 60 * 60 },
+  /** B6 mark notifications read: 30 per minute, its own counter (F32; API.md §10.3 "B2, B3, B6"). */
+  markNotificationsReadPerUser: { name: "notifications-read", limit: 30, windowSeconds: 60 },
+  /** B2 update name and defaults: 30 per minute (F33). */
+  updateMePerUser: { name: "me-update", limit: 30, windowSeconds: 60 },
+  /** B3 delete account: 3 per hour, counted also when the password is wrong (F33). */
+  deleteAccountPerUser: { name: "delete-account", limit: 3, windowSeconds: 60 * 60 },
+  /** F34 every /api/v1/admin/* endpoint (reads and changes): 120 per minute per admin, one shared counter. */
+  adminPerUser: { name: "admin", limit: 120, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export interface RateLimitDocument {

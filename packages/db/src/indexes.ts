@@ -15,7 +15,7 @@ export interface IndexDefinition {
   keys: IndexSpecification;
   options: Omit<CreateIndexesOptions, "name">;
   /** Feature that creates it (docs/features). */
-  feature: "F07" | "F08" | "F12" | "F14" | "F15" | "F18" | "F20" | "F21" | "F23";
+  feature: "F07" | "F08" | "F12" | "F14" | "F15" | "F18" | "F20" | "F21" | "F23" | "F28" | "F30" | "F32";
   /** Why it exists, in plain words (shown by `npm run db -- indexes`). */
   why: string;
 }
@@ -56,6 +56,35 @@ export const INDEXES: readonly IndexDefinition[] = [
   { collection: "speechArtifacts", name: "ownerId_cacheKey_unique", keys: { ownerId: 1, cacheKey: 1 }, options: { unique: true }, feature: "F23", why: "One recording per exact setup per owner (the speech lock; enables reuse)" },
   { collection: "renders", name: "projectId_renderNumber_unique", keys: { projectId: 1, renderNumber: 1 }, options: { unique: true }, feature: "F23", why: "No duplicate video numbers in a project" },
   { collection: "renders", name: "ownerId_projectId", keys: { ownerId: 1, projectId: 1 }, options: {}, feature: "F23", why: "Owner-scoped list of a project's videos" },
+  // F28. Both unique indexes are part of the rule "one Instagram account per user, both ways"
+  // (PRD #24d): apply them before the first real connect.
+  { collection: "instagramConnections", name: "ownerId_unique", keys: { ownerId: 1 }, options: { unique: true }, feature: "F28", why: "One Instagram connection per user" },
+  {
+    collection: "instagramConnections",
+    name: "igUserId_active_unique",
+    keys: { igUserId: 1 },
+    options: { unique: true, partialFilterExpression: { status: "active" } },
+    feature: "F28",
+    why: "An Instagram account is actively connected to one user only (also catches two users finishing at once)",
+  },
+  { collection: "instagramConnections", name: "status_tokenExpiresAt", keys: { status: 1, tokenExpiresAt: 1 }, options: {}, feature: "F28", why: "Find tokens about to expire (daily refresh, F32)" },
+  // F30. The two unique ones are part of "never posts twice": apply them before the first real post.
+  { collection: "posts", name: "publishKey_unique", keys: { publishKey: 1 }, options: { unique: true }, feature: "F30", why: "One post document per approval (never-twice itself: post state, publish claim, unconfirmed rule)" },
+  {
+    collection: "posts",
+    name: "projectId_live_unique",
+    keys: { projectId: 1 },
+    options: { unique: true, partialFilterExpression: { state: { $in: ["scheduled", "publishing", "outcome_unknown"] } } },
+    feature: "F30",
+    why: "One live post per project (also stops a second approval at the same moment)",
+  },
+  { collection: "posts", name: "ownerId_createdAt", keys: { ownerId: 1, createdAt: -1 }, options: {}, feature: "F30", why: "A user's posts, newest first (also a project's newest post)" },
+  { collection: "posts", name: "state_scheduledAt", keys: { state: 1, scheduledAt: 1 }, options: {}, feature: "F30", why: "Find scheduled posts that are due (F31)" },
+  { collection: "publishAttempts", name: "postId", keys: { postId: 1 }, options: {}, feature: "F30", why: "A post's calls to Instagram; Meta data deletion" },
+  { collection: "notifications", name: "ownerId_createdAt", keys: { ownerId: 1, createdAt: -1 }, options: {}, feature: "F30", why: "The notifications list, newest first (the bell comes in F32)" },
+  // F32. The founder applies it (`npm run db -- indexes --feature F32 --apply`): 30 days = 2,592,000 s
+  // (NOTIFICATION_RETENTION_SECONDS; a test keeps them equal). Unread ones are deleted too.
+  { collection: "notifications", name: "createdAt_ttl", keys: { createdAt: 1 }, options: { expireAfterSeconds: 2_592_000 }, feature: "F32", why: "Notifications delete themselves after 30 days" },
 ];
 
 /** Features that have indexes in the list (for checking command-line input). */

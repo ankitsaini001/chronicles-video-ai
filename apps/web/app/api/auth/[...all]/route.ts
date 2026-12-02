@@ -2,6 +2,7 @@ import { AUTH_RATE_LIMITS, getDb, getLoginLock, hitRateLimit, readDbConfig, reco
 import { readAuthConfig } from "@/lib/auth/config";
 import { authError, handleAuthRequest } from "@/lib/auth/handler";
 import { getAuth } from "@/lib/auth/server";
+import { toSessionUser } from "@/lib/auth/session";
 import { AUTH_MESSAGES } from "@/lib/auth/messages";
 
 // Better Auth's endpoints (docs/API.md §3). lib/auth/handler.ts lets through only the 6
@@ -19,6 +20,8 @@ async function handle(request: Request): Promise<Response> {
     hitSignInIpLimit: (ip) => hitRateLimit(database, AUTH_RATE_LIMITS.signInPerIp, ip),
     hitSignInEmailLimit: (email) => hitRateLimit(database, AUTH_RATE_LIMITS.signInPerEmail, email),
     hitGetSessionLimit: (ip) => hitRateLimit(database, AUTH_RATE_LIMITS.getSessionPerIp, ip),
+    getSessionUserId: async (r) => toSessionUser(await getAuth().api.getSession({ headers: r.headers }))?.id ?? null,
+    hitChangePasswordLimit: (userId) => hitRateLimit(database, AUTH_RATE_LIMITS.changePasswordPerUser, userId),
     loginGuard: {
       getLock: (email) => getLoginLock(database, email),
       recordFailure: (email) => recordFailedLogin(database, email),

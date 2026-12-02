@@ -82,24 +82,24 @@ This folder is our build plan. **One file = one feature.** If we ever lose track
 
 | # | Feature | Depends on | Status |
 |---|---|---|---|
-| F28 | [Connect / disconnect Instagram](F28-instagram-connect.md) | F24 | ⬜ Not started |
-| F29 | [AI caption + hashtags](F29-ai-caption.md) | F28 | ⬜ Not started |
-| F30 | [Publish now (approval #2) + Published screen](F30-publish-now.md) | F29 | ⬜ Not started |
-| F31 | [Schedule a post](F31-schedule-post.md) | F30 | ⬜ Not started |
-| F32 | [Instagram token refresh + notifications bell](F32-token-refresh-notifications.md) | F31 | ⬜ Not started |
+| F28 | [Connect / disconnect Instagram](F28-instagram-connect.md) | F24 | 🧪 Testing |
+| F29 | [AI caption + hashtags](F29-ai-caption.md) | F28 | 🔨 Building |
+| F30 | [Publish now (approval #2) + Published screen](F30-publish-now.md) | F29 | 🔨 Building |
+| F31 | [Schedule a post](F31-schedule-post.md) | F30 | 🧪 Testing |
+| F32 | [Instagram token refresh + notifications bell](F32-token-refresh-notifications.md) | F31 | 🧪 Testing |
 
 ### A6 · Settings, admin and launch
 
 | # | Feature | Depends on | Status |
 |---|---|---|---|
-| F33 | [Settings page](F33-settings.md) | F32 | ⬜ Not started |
-| F34 | [Admin: allow-list and users](F34-admin-allowlist-users.md) | F33 | ⬜ Not started |
+| F33 | [Settings page](F33-settings.md) | F32 | 🧪 Testing |
+| F34 | [Admin: invite list, users and API costs](F34-admin-allowlist-users.md) | F33 | 🧪 Testing |
 | F35 | [Admin: reset-password link + reset page](F35-admin-reset-password.md) | F34 | ⬜ Not started |
 | F36 | [Admin: jobs, spend and limits](F36-admin-jobs-spend.md) | F35 | ⬜ Not started |
 | F37 | [Meta callbacks + Privacy and Terms pages](F37-meta-callbacks-legal.md) | F28 | ⬜ Not started |
 | F38 | [Deploy to production + invite beta users](F38-deploy-production.md) | F37 | ⬜ Not started |
 
-**Now:** **F27 — Daily limits** is ✅ Done (founder OK 2026-11-18: limit messages that say why and when they reset, in the creator's timezone; the storyboard warns and greys out Approve when a new video won't fit). **Phase A4 (generate and review video) is complete: F22–F27 done.** Next: merge `dev` → `main` for the phase (temporary worktree), then **F28 — Connect / disconnect Instagram**. Hindi/Hinglish hidden behind one switch (see "Language switch" below). Phases A1–A4 done; F00, F22, F22b and F23–F27 done (v4 hero style is the only video style).
+**Now:** **F28 — Connect / disconnect Instagram** is 🧪 Testing (built 2026-11-22: Step 4 page, connect through Instagram's own login, token encrypted, Disconnect; e2e 41/41 with a stand-in Instagram). Next: code review, then the founder's real connect (Meta app setup, `.env`, `npm run db -- indexes --feature F28 --apply`; see the F28 file). **F29 — AI caption + hashtags** is 🔨 Building: built with stand-ins 2026-11-24 (caption box on Step 4, H1 + new H7; e2e 31/31), waiting for code review and the founder's test after F28's real connect. **F30 — Publish now (approval #2) + Published screen** is 🔨 Building: built with the stand-in Instagram 2026-11-25 (H2/H3/H4/H6, the publish job with re-checks and reconcile, the approval-cancel rules, Step 4 publish form, progress/failed/Published screens; unit tests and e2e 47/47), waiting for code review and the founder's one real Reel. **F31 — Schedule a post** is 🧪 Testing: built with the stand-in Instagram 2026-11-27 (Schedule on Step 4 in IST with 5-minute steps, 10 minutes to 7 days ahead; the Scheduled view with Change time / Cancel schedule; Needs approval and Missed views; the job sleeps until the time and posts only if nothing changed; more than 1 hour late → never posted; H5 cancel; e2e 47/47, F30 e2e 71/71), waiting for code review and the founder's test. **F32 — Instagram token refresh + notifications bell** is 🧪 Testing: built with the stand-in Instagram 2026-11-28 (the bell with every notification type, mark read / mark all; a daily job and the publish job renew the Instagram token; a dead token → "Instagram needs reconnecting" banner + one notification, scheduled posts paused not lost; e2e 40/40), waiting for code review and the founder's test (apply `npm run db -- indexes --feature F32 --apply`). **F33 — Settings page** is 🧪 Testing: built 2026-11-29 (Settings with Instagram, defaults (English only, India time read-only), usage, password change (other devices logged out) and Delete account (30-day soft delete, refused while a post is publishing; the daily job, now "Daily maintenance", erases after 30 days: one anonymous deletionLog entry, the R2 folder, every record); restore with `npm run db -- restore-account`; e2e 61/61), waiting for code review and the founder's test (no new index). **F34 — Admin: invite list, users and API costs** is 🧪 Testing: built 2026-12-02 (`/admin` for staff with the Admin link in the top bar: invite list add/search/remove; users with search, detail panel, Suspend / Reactivate / Restore; API costs per service, per user and the call log, "paid now" and "on paid plans" from one price list, price list OK'd by the founder 2026-12-02; `npm run db -- make-admin`). Round 2 the same day: a third role **Manager** (the admin page without role changes; suspend / restore only creator accounts) and the **Role** control for admins (I16), plus the code-review fixes; round 2 reviewed (no MUST items) and its follow-ups done (the last active admin can't delete their account); e2e 110/110. Waiting for the founder's test (no new index). Phases A1–A4 done (F22–F27). Hindi/Hinglish hidden behind one switch (see "Language switch" below).
 
 ## Language switch (Hindi/Hinglish hidden, founder 2026-11-14)
 Only English is on. Hindi and Hinglish are **hidden, not removed** (PRD decision #27): all their code, prompts, voice presets, fonts and saved projects stay.
@@ -124,4 +124,4 @@ Discussed with the founder on 2026-11-13. To be turned into features when the ti
 - **Photos (on hold, founder 2026-11-14; discuss after the V1 plan is done):** (A) a photo of notes/textbook page/whiteboard → the AI suggests the topic and script (Gemini reads the image; store nothing); (B) the creator's own image or diagram shown in a scene (needs storage F22, checks, a new scene type; diagrams/objects, not people's faces). Not planned: animating a photo with AI video generation (cost per second, unreliable, consent/deepfake and minors' data risks).
 - **Card cover preview while a project has no video (founder 2026-11-14: "we can come later on it"):** instead of the title's first letter, show a mini Reel cover: the first scene's hook headline on the brand gradient, a step tag (Idea / Storyboard / Needs attention) and "6 scenes · ≈72s"; idea text when there is no storyboard; shimmer while writing. No AI, no cost, no DB change. The real video thumbnail (F23) replaces it automatically.
 - **Public launch sign-up:** email verification + per-account limits + spend ceilings + a bot check (captcha), then drop the approval step. Also (F09 review): move the login lock to a counter keyed by hashed email so unknown emails lock too, and remove the A1 exception (API.md §3.1 Enumeration).
-- **First admin account:** a one-time command (e.g. `npm run db -- make-admin <email>`) after the founder signs up; decide before F34.
+- **First admin account:** decided and built in F34: `npm run db -- make-admin <email> [--apply]` after the founder signs up.

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>ByteReel — Settings</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@600;700;800&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Noto+Sans+Devanagari:wght@400;500;600;700&amp;family=Ubuntu:wght@400;500;700&amp;display=swap" rel="stylesheet"/>
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bg: '#0B0806',
+            surface: '#15100B',
+            'surface-2': '#1A120A',
+            amber: {
+              DEFAULT: '#F5A524',
+              deep: '#E8901A',
+              light: '#F5B65A',
+            },
+            'gold-cream': '#FFE2A8',
+            text: '#F7EFE6',
+            'text-muted': '#B5A795',
+            line: '#F5A52426',
+            'on-amber': '#1A1005',
+          },
+          fontFamily: {
+            display: ['"Exo 2"', 'sans-serif'],
+            body: ['"Ubuntu"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+            devanagari: ['"Noto Sans Devanagari"', 'sans-serif'],
+          }
+        }
+      }
+    };
+  </script>
+<style>
+    body {
+      background-color: #0B0806;
+      color: #F7EFE6;
+      font-family: 'Ubuntu', sans-serif;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+    .headline-gradient {
+      background: linear-gradient(180deg, #FFE2A8 0%, #F5B04A 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .amber-button {
+      background: linear-gradient(180deg, #F7B44A 0%, #E8901A 100%);
+      color: #1A1005;
+      box-shadow: 0 10px 25px rgba(245, 165, 36, 0.28);
+      transition: all 0.2s ease;
+    }
+    .amber-button:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 12px 30px rgba(245, 165, 36, 0.38);
+    }
+    .setting-card {
+      background: #15100B;
+      border: 1px solid rgba(245, 165, 36, 0.15);
+      border-radius: 16px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
+    }
+    .custom-input {
+      background: #1A120A;
+      border: 1px solid rgba(245, 165, 36, 0.18);
+      border-radius: 12px;
+      color: #F7EFE6;
+      outline: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .custom-input:focus {
+      border-color: #F5A524;
+      box-shadow: 0 0 0 2px rgba(245, 165, 36, 0.2);
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-bg text-text font-body selection:bg-amber/30 selection:text-gold-cream pb-24">
+<!-- Top App Bar (Exact clone from My videos with Settings link active) -->
+<header class="w-full border-b border-line bg-bg/90 backdrop-blur-md sticky top-0 z-50">
+<div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+<!-- Brand & Navigation -->
+<div class="flex items-center gap-10">
+<!-- Logo -->
+<a class="flex items-center gap-2.5 group" href="#">
+<div class="w-8 h-8 rounded-full bg-[#1A1A2E] border border-amber/30 flex items-center justify-center shadow-[0_0_12px_rgba(245,165,36,0.3)] group-hover:border-amber transition-colors">
+<svg class="w-3.5 h-3.5 fill-amber ml-0.5" viewbox="0 0 24 24">
+<path d="M8 5v14l11-7z"></path>
+</svg>
+</div>
+<span class="font-display font-bold text-xl tracking-tight text-text">
+            Byte<span class="headline-gradient">Reel</span>
+</span>
+</a>
+<!-- Links -->
+<nav class="flex items-center gap-8 text-[14px] font-medium font-body">
+<a class="text-text-muted hover:text-text transition-colors" href="#">My videos</a>
+<a class="text-amber font-semibold relative py-5 flex items-center" href="#">
+            Settings
+            <span class="absolute bottom-0 left-0 w-full h-[2px] bg-amber shadow-[0_0_8px_#F5A524]"></span>
+</a>
+</nav>
+</div>
+<!-- Right controls: Quota ticker + Notifications + Avatar -->
+<div class="flex items-center gap-4">
+<!-- Videos today counter pill -->
+<div class="bg-surface-2 border border-line rounded-full px-3.5 py-1.5 flex items-center gap-1.5 text-[11px] font-mono tracking-wider text-text-muted uppercase">
+<span>Videos today:</span>
+<span class="text-text font-semibold">1 OF 3</span>
+</div>
+<!-- Notification bell -->
+<button aria-label="Notifications" class="relative w-9 h-9 rounded-full bg-surface-2 border border-line flex items-center justify-center text-text-muted hover:text-text transition-colors">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewbox="0 0 24 24">
+<path d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber shadow-[0_0_6px_#F5A524]"></span>
+</button>
+<!-- User Avatar -->
+<div class="w-9 h-9 rounded-full bg-surface-2 border border-line flex items-center justify-center font-display font-bold text-sm text-text">
+          T
+        </div>
+</div>
+</div>
+</header>
+<!-- Main Container -->
+<main class="max-w-3xl mx-auto px-6 pt-10">
+<!-- Page Heading -->
+<h1 class="font-display font-extrabold text-3xl md:text-4xl text-text tracking-tight mb-8">
+      Settings
+    </h1>
+<div class="space-y-6">
+<!-- Card 1: Instagram -->
+<section class="setting-card p-6 md:p-7">
+<h2 class="font-display font-bold text-lg text-text mb-5">Instagram</h2>
+<div class="flex items-center justify-between flex-wrap gap-4">
+<div class="flex items-center gap-3.5">
+<div class="w-11 h-11 rounded-full bg-surface-2 border border-line flex items-center justify-center font-display font-bold text-base text-text">
+              T
+            </div>
+<div>
+<div class="flex items-center gap-2.5">
+<span class="font-medium text-text text-[15px]">@techbytechronicles</span>
+<span class="inline-flex items-center gap-1.5 bg-[#0F2E1E] border border-[#4ADE8033] text-[#4ADE80] text-[12px] font-medium px-2.5 py-0.5 rounded-full">
+<span class="w-1.5 h-1.5 rounded-full bg-[#4ADE80]"></span>
+                  Connected
+                </span>
+</div>
+<p class="text-text-muted text-[13px] mt-0.5">Creator account</p>
+</div>
+</div>
+<button class="px-5 py-2 rounded-full border border-line bg-surface-2 hover:bg-[#21170e] text-text text-[13px] font-medium transition-colors">
+            Disconnect
+          </button>
+</div>
+</section>
+<!-- Card 2: Your defaults -->
+<section class="setting-card p-6 md:p-7">
+<h2 class="font-display font-bold text-lg text-text mb-5">Your defaults</h2>
+<div class="space-y-5">
+<!-- Name -->
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2 font-medium">Name</label>
+<input class="w-full custom-input px-4 py-2.5 text-[15px] font-body" type="text" value="Tech Byte Chronicles"/>
+</div>
+<!-- Language -->
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2.5 font-medium">Language</label>
+<div class="flex flex-wrap items-center gap-2.5"><button class="px-4 py-2 rounded-full border border-amber bg-amber/10 text-amber text-[13px] font-medium transition-colors">
+                English
+              </button>
+<span class="text-text-muted text-[13px]">Hindi and Hinglish are coming soon.</span></div>
+</div>
+<!-- Voice -->
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2.5 font-medium">Voice</label>
+<div class="flex flex-wrap items-center gap-2.5">
+<!-- Selected: ▶ Female voice -->
+<button class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-amber bg-amber/10 text-amber text-[13px] font-medium transition-colors">
+<span class="text-[10px]">▶</span> Female voice
+              </button>
+<!-- ▶ Male voice -->
+<button class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-line bg-surface-2 hover:border-amber/40 text-text-muted hover:text-text text-[13px] font-medium transition-colors">
+<span class="text-[10px]">▶</span> Male voice
+              </button>
+</div>
+</div>
+<!-- Time zone -->
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2 font-medium">Time zone</label>
+<div>
+<div class="w-full custom-input px-4 py-2.5 text-[14px] font-body text-text-muted cursor-default">
+                India time (IST)
+              </div>
+<span class="block text-text-muted text-[12px] mt-1.5">All times in the app are shown in India time.</span>
+</div>
+</div>
+<!-- CTA -->
+<div class="pt-3">
+<button class="amber-button px-6 py-2.5 rounded-full font-bold text-[14px]">
+              Save changes
+            </button>
+</div>
+</div>
+</section>
+<!-- Card 3: Today's usage -->
+<section class="setting-card p-6 md:p-7">
+<h2 class="font-display font-bold text-lg text-text mb-5">Today's usage</h2>
+<div class="space-y-4">
+<!-- Item 1: Videos today -->
+<div>
+<div class="flex justify-between items-center text-[14px] mb-1.5 font-body">
+<span class="text-text">Videos today</span>
+<span class="font-mono text-[13px] text-text-muted">1 of 3</span>
+</div>
+<div class="w-full h-1.5 bg-[#1F1810] rounded-full overflow-hidden">
+<div class="h-full bg-amber rounded-full" style="width: 33.33%;"></div>
+</div>
+</div>
+<!-- Item 2: New projects today -->
+<div>
+<div class="flex justify-between items-center text-[14px] mb-1.5 font-body">
+<span class="text-text">New projects today</span>
+<span class="font-mono text-[13px] text-text-muted">2 of 5</span>
+</div>
+<div class="w-full h-1.5 bg-[#1F1810] rounded-full overflow-hidden">
+<div class="h-full bg-amber rounded-full" style="width: 40%;"></div>
+</div>
+</div>
+<!-- Item 3: Narration this month -->
+<div>
+<div class="flex justify-between items-center text-[14px] mb-1.5 font-body">
+<span class="text-text">Narration this month</span>
+<span class="font-mono text-[13px] text-text-muted">1,240 of 3,000 characters</span>
+</div>
+<div class="w-full h-1.5 bg-[#1F1810] rounded-full overflow-hidden">
+<div class="h-full bg-amber rounded-full" style="width: 41.33%;"></div>
+</div>
+</div>
+<p class="text-text-muted text-[13px] pt-2">
+            Limits reset at midnight (IST).
+          </p>
+</div>
+</section>
+<!-- Card 4: Password -->
+<section class="setting-card p-6 md:p-7">
+<h2 class="font-display font-bold text-lg text-text mb-5">Password</h2>
+<div class="space-y-4">
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2 font-medium">Current password</label>
+<input class="w-full custom-input px-4 py-2.5 text-[15px] font-mono tracking-widest" placeholder="Enter current password" type="password" value="••••••••••••"/>
+</div>
+<div>
+<label class="block text-[11px] font-mono uppercase tracking-wider text-text-muted mb-2 font-medium">New password</label>
+<input class="w-full custom-input px-4 py-2.5 text-[15px] font-mono tracking-widest" placeholder="Enter new password" type="password"/>
+<span class="block text-text-muted text-[12px] mt-1.5">8 to 128 characters</span>
+</div>
+<div class="pt-2">
+<button class="px-5 py-2.5 rounded-full border border-line bg-surface-2 hover:bg-[#21170e] text-text text-[13px] font-medium transition-colors">
+              Change password
+            </button>
+</div>
+</div>
+</section>
+<!-- Card 5: Delete account -->
+<section class="setting-card p-6 md:p-7 border-[#FB718526]">
+<h2 class="font-display font-bold text-lg text-text mb-3">Delete account</h2>
+<p class="text-text-muted text-[14px] leading-relaxed mb-5 max-w-2xl">Your account is closed straight away and fully erased after 30 days. Email us within those 30 days if you change your mind. Posts already on Instagram stay there.</p>
+<button class="px-5 py-2 rounded-full border border-[#FB718580] bg-transparent hover:bg-[#33141B] text-[#FB7185] text-[13px] font-medium transition-colors">
+          Delete account
+        </button>
+</section>
+</div>
+</main>
+</body>
+</html>

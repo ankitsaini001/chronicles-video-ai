@@ -121,12 +121,15 @@ describe("log in (F09): only active users get a session", () => {
     expect(store.session).toHaveLength(1);
   });
 
-  it.each(["suspended", "deleting"])("a %s user is refused with 403 ACCOUNT_SUSPENDED and gets no session", async (status) => {
+  it.each([
+    ["suspended", "ACCOUNT_SUSPENDED", AUTH_MESSAGES.ACCOUNT_SUSPENDED],
+    ["deleting", "ACCOUNT_CLOSED", AUTH_MESSAGES.ACCOUNT_CLOSED],
+  ] as const)("a %s user is refused with 403 %s and gets no session", async (status, code, message) => {
     const { auth, store } = await signedUp();
     (store.user?.[0] as Record<string, unknown>).status = status;
     const err = await errorOf(auth.api.signInEmail({ body: { email: "priya@example.com", password } }));
     expect(err.statusCode).toBe(403);
-    expect(err.body).toMatchObject({ code: "ACCOUNT_SUSPENDED", message: AUTH_MESSAGES.ACCOUNT_SUSPENDED });
+    expect(err.body).toMatchObject({ code, message });
     expect(store.session).toHaveLength(0);
   });
 
@@ -145,8 +148,8 @@ describe("log in (F09): only active users get a session", () => {
     expect(err.body?.code).toBe("INVALID_EMAIL_OR_PASSWORD");
   });
 
-  it("the paused-account message uses the configured product name", () => {
-    expect(AUTH_MESSAGES.ACCOUNT_SUSPENDED).toBe(`Your account is paused. Contact the ${SITE.name} team.`);
+  it("the suspended-account message names the contact email (F34)", () => {
+    expect(AUTH_MESSAGES.ACCOUNT_SUSPENDED).toBe(`Your account is suspended. Contact us at ${SITE.contactEmail}.`);
   });
 });
 

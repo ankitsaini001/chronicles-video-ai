@@ -10,6 +10,7 @@ import { usePopover } from "@/components/ui/usePopover";
 import {
   cardActions,
   cardStatus,
+  scheduledLine,
   LANGUAGE_LABELS,
   PLACEHOLDER_BACKGROUNDS,
   projectHref,
@@ -88,12 +89,23 @@ export function ProjectList({ tab, initialItems, initialCursor, now, timeZone, e
     setCursor(answer.json.nextCursor);
   }
 
+  /** Where the focus goes once the dialog has closed: the card's menu button (its id), or null. */
+  const focusAfterClose = useRef<string | null>(null);
+
   function closeDialog(focusId: string | null) {
+    focusAfterClose.current = focusId;
     setDialog(null);
-    const button = focusId ? menuButtons.current.get(focusId) : null;
-    // After the dialog closes (next frame), put focus back where the creator was.
-    // The card is gone (archived): the list, or the empty-tab line when it was the last card.
-    requestAnimationFrame(() => (button?.isConnected ? button.focus() : (listRef.current ?? emptyRef.current)?.focus()));
+  }
+
+  /**
+   * Called by the Modal once the dialog is really closed (F34 review: the page behind a modal is inert until
+   * then, so focusing earlier does nothing). Back where the creator was; the card is gone (archived): the
+   * list, or the empty-tab line when it was the last card.
+   */
+  function restoreFocus() {
+    const button = focusAfterClose.current ? menuButtons.current.get(focusAfterClose.current) : null;
+    if (button?.isConnected) button.focus();
+    else (listRef.current ?? emptyRef.current)?.focus();
   }
 
   function renamed(updated: { id: string; title: string; stateVersion: number; updatedAt: string }) {
@@ -156,10 +168,10 @@ export function ProjectList({ tab, initialItems, initialCursor, now, timeZone, e
         </div>
       )}
 
-      <Modal open={dialog?.kind === "rename" && current !== null} onClose={() => closeDialog(dialog?.id ?? null)} title="Rename video">
+      <Modal open={dialog?.kind === "rename" && current !== null} onClose={() => closeDialog(dialog?.id ?? null)} onClosed={restoreFocus} title="Rename video">
         {current && <RenameForm key={current.id} item={current} onDone={renamed} onCancel={() => closeDialog(current.id)} onStale={() => router.refresh()} />}
       </Modal>
-      <Modal open={dialog?.kind === "archive" && current !== null} onClose={() => closeDialog(dialog?.id ?? null)} title="Archive this video?">
+      <Modal open={dialog?.kind === "archive" && current !== null} onClose={() => closeDialog(dialog?.id ?? null)} onClosed={restoreFocus} title="Archive this video?">
         {current && <ArchiveForm key={current.id} item={current} onDone={() => archived(current)} onCancel={() => closeDialog(current.id)} onStale={() => router.refresh()} />}
       </Modal>
     </>
@@ -182,6 +194,7 @@ function ProjectCard({
   onArchive: () => void;
 }) {
   const status = cardStatus(item);
+  const scheduledAt = scheduledLine(item);
   const language = LANGUAGE_LABELS[item.language];
   const actions = cardActions(item);
   const titleLang = item.language === "hi" ? "hi" : undefined;
@@ -205,6 +218,13 @@ function ProjectCard({
           </li>
           <li className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 font-mono text-xs text-muted">{VOICE_LABELS[item.voiceGender]}</li>
         </ul>
+        {scheduledAt && (
+          // F31: when the scheduled post goes out (India time).
+          <p data-testid="card-scheduled-at" className="text-xs font-medium text-warning">
+            {item.latestPost?.state === "approval_invalidated" ? "Was due " : "Posts "}
+            {scheduledAt}
+          </p>
+        )}
         <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pt-1">
           <span className={cn("rounded-full px-2.5 py-1 text-xs font-medium", TONES[status.tone])}>{status.label}</span>
           <time dateTime={item.updatedAt} className="font-mono text-[11px] tracking-wide text-muted">
@@ -300,15 +320,25 @@ function CardMenu({
   );
 }
 
-/** A small centred dialog (native <dialog>: focus stays inside, Escape closes it). */
-function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+/**
+ * A small centred dialog (native <dialog>: focus stays inside, Escape closes it). The element marked
+ * `data-autofocus` (if any) gets the focus once it is open; `onClosed` runs once it is really closed (the
+ * AdminDialog pattern, F34 review), so focus can go back to the page.
+ */
+function Modal({ open, onClose, onClosed, title, children }: { open: boolean; onClose: () => void; onClosed: () => void; title: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const wasOpen = useRef(false);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
+    if (!open && wasOpen.current) onClosed();
+    wasOpen.current = open;
   }, [open]);
   return (
     <dialog

@@ -9,13 +9,13 @@ import { AUTH_MESSAGES } from "../apps/web/lib/auth/messages";
 const APP = "http://localhost:3230";
 const password = `Pw-${Math.random().toString(36).slice(2)}-test`;
 
-type Limits = { signUp?: boolean; signInIp?: boolean; signInEmail?: boolean; session?: boolean };
+type Limits = { signUp?: boolean; signInIp?: boolean; signInEmail?: boolean; session?: boolean; changePassword?: boolean };
 
 function limitResult(allowed: boolean, retryAfterSeconds = 321) {
   return { allowed, count: allowed ? 1 : 6, limit: 5, resetsAt: new Date(), retryAfterSeconds };
 }
 
-function deps(options: { allowed?: boolean; limits?: Limits; answer?: Response; lockedFor?: number; guardFails?: boolean } = {}) {
+function deps(options: { allowed?: boolean; limits?: Limits; answer?: Response; lockedFor?: number; guardFails?: boolean; signedOut?: boolean } = {}) {
   const forwarded: Request[] = [];
   const ips: string[] = [];
   const hits: string[] = [];
@@ -44,6 +44,11 @@ function deps(options: { allowed?: boolean; limits?: Limits; answer?: Response; 
     hitGetSessionLimit: async (ip) => {
       hits.push(`session-ip:${ip}`);
       return limitResult(limits.session ?? true, 33);
+    },
+    getSessionUserId: async () => (options.signedOut ? null : "67330c1a9f1e4b2a7c0d1e01"),
+    hitChangePasswordLimit: async (userId) => {
+      hits.push(`change-password:${userId}`);
+      return limitResult(limits.changePassword ?? true, 44);
     },
     loginGuard: {
       getLock: async (email) => {
@@ -114,7 +119,7 @@ describe("endpoint allow-list", () => {
       ["POST", "/api/auth/reset-password"],
     ] as const) {
       const { d, forwarded } = deps();
-      const body = path.endsWith("/sign-in/email") ? signIn : {};
+      const body = path.endsWith("/sign-in/email") ? signIn : path.endsWith("/change-password") ? { currentPassword: password, newPassword: `${password}-new` } : {};
       const res = await handleAuthRequest(req(method, path, method === "GET" ? {} : { body }), d);
       expect(res.status).toBe(200);
       expect(forwarded).toHaveLength(1);
@@ -415,5 +420,55 @@ describe("clientIp", () => {
   it("elsewhere ignores caller-sent headers, so a made-up address buys no extra attempts", () => {
     expect(clientIp(new Headers({ "x-forwarded-for": "198.51.100.7" }), false)).toBe(SHARED_IP_BUCKET);
     expect(clientIp(new Headers({ "x-real-ip": "198.51.100.7" }), false)).toBe(SHARED_IP_BUCKET);
+  });
+});
+
+describe("A5 change password (F33)", () => {
+  const body = { currentPassword: password, newPassword: `${password}-new` };
+
+  it("forwards only the two passwords with revokeOtherSessions forced to true", async () => {
+    const { d, forwarded, hits } = deps();
+    const res = await handleAuthRequest(req("POST", "/api/auth/change-password", { body: { ...body, revokeOtherSessions: false } }), d);
+    expect(res.status).toBe(200);
+    expect(await forwarded[0]!.json()).toEqual({ ...body, revokeOtherSessions: true });
+    expect(hits).toEqual(["change-password:67330c1a9f1e4b2a7c0d1e01"]);
+  });
+
+  it("signed out → 401 before counting or forwarding", async () => {
+    const { d, forwarded, hits } = deps({ signedOut: true });
+    const res = await handleAuthRequest(req("POST", "/api/auth/change-password", { body }), d);
+    expect(res.status).toBe(401);
+    expect(forwarded).toHaveLength(0);
+    expect(hits).toHaveLength(0);
+  });
+
+  it("over 5 per 15 minutes → 429 with Retry-After", async () => {
+    const { d, forwarded } = deps({ limits: { changePassword: false } });
+    const res = await handleAuthRequest(req("POST", "/api/auth/change-password", { body }), d);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("44");
+    expect(forwarded).toHaveLength(0);
+  });
+
+  it.each([
+    [{ ...body, newPassword: "short" }, "PASSWORD_TOO_SHORT"],
+    [{ ...body, newPassword: "x".repeat(129) }, "PASSWORD_TOO_LONG"],
+    [{ ...body, currentPassword: "" }, "INVALID_PASSWORD"],
+    [{ ...body, extra: 1 }, "INVALID_INPUT"],
+    [{ ...body, revokeOtherSessions: "yes" }, "INVALID_INPUT"],
+    [{ newPassword: body.newPassword }, "INVALID_PASSWORD"],
+  ])("refuses a bad body %# (%s) without reaching Better Auth", async (sent, code) => {
+    const { d, forwarded } = deps();
+    const res = await handleAuthRequest(req("POST", "/api/auth/change-password", { body: sent }), d);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code: string }).code).toBe(code);
+    expect(forwarded).toHaveLength(0);
+  });
+
+  it("Better Auth's wrong current password → our plain words", async () => {
+    const { d } = deps({ answer: Response.json({ code: "INVALID_PASSWORD", message: "Invalid password" }, { status: 400 }) });
+    const res = await handleAuthRequest(req("POST", "/api/auth/change-password", { body }), d);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ code: "INVALID_PASSWORD", message: AUTH_MESSAGES.INVALID_PASSWORD });
   });
 });
