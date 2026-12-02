@@ -67,7 +67,8 @@ async function main(): Promise<void> {
   r = await page("/login");
   let html = await r.text();
   check("/login renders the Stitch screen", r.status === 200 && html.includes("Welcome back") && html.includes("Log in to keep creating."));
-  check("/login: 'Forgot your password? Contact the … team.' links to /contact", /Forgot your password\?/.test(html) && /href="\/contact"/.test(html));
+  // F35: the link now opens /forgot-password (reset by email) instead of /contact.
+  check("/login: 'Forgot your password?' links to /forgot-password (F35)", /href="\/forgot-password"[^>]*>Forgot your password\?/.test(html));
   check("/login: 'New here? Create an account' links to /signup", html.includes("Create an account") && /href="\/signup"/.test(html));
   r = await page("/dashboard");
   check("/dashboard signed out → /login", redirectsTo(r, "/login"), `${r.status} ${r.headers.get("location")}`);
@@ -195,13 +196,14 @@ async function main(): Promise<void> {
   await db.collection("session").deleteMany({ userId: u4?._id });
 
   // --- Paused / deleting accounts.
-  for (const status of ["suspended", "deleting"]) {
+  // F33 gave a deleting (closed) account its own answer, ACCOUNT_CLOSED (this check was stale since F33; fixed in F35).
+  for (const [status, code] of [["suspended", "ACCOUNT_SUSPENDED"], ["deleting", "ACCOUNT_CLOSED"]] as const) {
     await clearRateLimits();
     await db.collection("user").updateOne({ email }, { $set: { status } });
     const before = await db.collection("session").countDocuments({ userId: u4?._id });
     r = await signIn({ email, password });
     const b = await json(r);
-    check(`${status}: right password → 403 ACCOUNT_SUSPENDED, no session`, r.status === 403 && b.code === "ACCOUNT_SUSPENDED" && (await db.collection("session").countDocuments({ userId: u4?._id })) === before, `status ${r.status}`);
+    check(`${status}: right password → 403 ${code}, no session`, r.status === 403 && b.code === code && (await db.collection("session").countDocuments({ userId: u4?._id })) === before, `status ${r.status}`);
     r = await signIn({ email, password: "wrong-password" });
     check(`${status}: wrong password → the generic 401`, r.status === 401);
   }

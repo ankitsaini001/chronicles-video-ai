@@ -640,7 +640,7 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
               <li>Share it only with this person. It&apos;s shown once.</li>
             </ul>
             <div className="flex justify-end">
-              <button type="button" onClick={closeDialog} className={cancelButton} data-testid="reset-done">
+              <button type="button" onClick={closeDialog} className={cancelButton} data-testid="reset-dialog-done">
                 Done
               </button>
             </div>
