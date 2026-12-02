@@ -72,6 +72,8 @@ export const API_RATE_LIMITS = {
   updateMePerUser: { name: "me-update", limit: 30, windowSeconds: 60 },
   /** B3 delete account: 3 per hour, counted also when the password is wrong (F33). */
   deleteAccountPerUser: { name: "delete-account", limit: 3, windowSeconds: 60 * 60 },
+  /** F34 every /api/v1/admin/* endpoint (reads and changes): 120 per minute per admin, one shared counter. */
+  adminPerUser: { name: "admin", limit: 120, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitRule>;
 
 export interface RateLimitDocument {

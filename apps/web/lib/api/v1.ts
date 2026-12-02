@@ -13,14 +13,17 @@ import type { SessionUser } from "../auth/session";
 // Kept free of Next.js and of the real database so the tests can run it with fakes
 // (lib/api/server.ts builds the real dependencies).
 //
+// F34: endpoints with `admin: true` (every /api/v1/admin/*) answer 403 FORBIDDEN, details.reason
+// "admin_only", to a signed-in user whose role is not admin (checked right after the session, before
+// the rate limit and the body).
 // Still to add when the first endpoint needs it (F11 review):
 //   - Origin check opt-out, only for the Meta callbacks / anonymous J3 (verified by signature)
-//   - admin role check for /api/v1/admin/* → 403 FORBIDDEN, details.reason "admin_only"
 
 export type ApiErrorCode =
   | "UNAUTHENTICATED"
   | "FORBIDDEN"
   | "NOT_FOUND"
+  | "ALREADY_EXISTS"
   | "INVALID_INPUT"
   | "PAYLOAD_TOO_LARGE"
   | "IDEMPOTENCY_KEY_REUSED"
@@ -45,6 +48,8 @@ export type ApiErrorCode =
 export const API_MESSAGES = {
   UNAUTHENTICATED: "Please log in again.",
   FORBIDDEN_ORIGIN: "Please reload the page and try again.",
+  /** F34: a creator calling /api/v1/admin/* (API.md §14.9). */
+  ADMIN_ONLY: "You don't have access to this page.",
   INVALID_INPUT: "Please check the highlighted fields.",
   /** A request the page itself builds is wrong (Content-Type, Idempotency-Key, not JSON). */
   INVALID_REQUEST: "Please reload the page and try again.",
@@ -138,6 +143,8 @@ export interface ApiEndpoint<B = undefined> {
   body?: BodySchema<B>;
   /** API.md §6: an `Idempotency-Key` header is required; repeats replay the first answer. */
   idempotent?: boolean;
+  /** F34: admins only (`role === "admin"`); anyone else signed in → 403 FORBIDDEN `admin_only`. */
+  admin?: boolean;
   /**
    * F33 (B3): the part of the body that makes up the Idempotency-Key fingerprint (default: all of it).
    * B3 leaves the password out, so no hash of a password is ever stored in `idempotencyKeys`.
@@ -190,6 +197,7 @@ export async function handleApiRequest<B>(request: Request, endpoint: ApiEndpoin
 
     const user = await deps.getUser(request);
     if (!user) return apiError(401, "UNAUTHENTICATED", API_MESSAGES.UNAUTHENTICATED, requestId);
+    if (endpoint.admin && user.role !== "admin") return apiError(403, "FORBIDDEN", API_MESSAGES.ADMIN_ONLY, requestId, { details: { reason: "admin_only" } });
 
     const limit = await deps.hitRateLimit(endpoint.rateLimit, user.id);
     if (!limit.allowed) {

@@ -304,12 +304,12 @@ export async function findPendingAccountDeletion(db: Db, email: string): Promise
 }
 
 /**
- * Restore (DATABASE.md §6.7 step 3; ops CLI until F34): only while the request is pending and BEFORE
- * `eraseAfter`. One transaction: user → `active`, request → `cancelled`, audit `account.restored`
- * (`via: ops_cli`). Cancelled posts stay cancelled; Instagram must be connected again. False when it
- * changed meanwhile.
+ * Restore (DATABASE.md §6.7 step 3): the ops CLI (`via: ops_cli`, the default) and the admin page (F34 I6,
+ * `via: admin` with the admin as `actorId`). Only while the request is pending and BEFORE `eraseAfter`.
+ * One transaction: user → `active`, request → `cancelled`, audit `account.restored`. Cancelled posts stay
+ * cancelled; Instagram must be connected again. False when it changed meanwhile.
  */
-export async function restoreAccount(db: Db, input: { requestId: ObjectId; ownerId: ObjectId; now?: Date }): Promise<boolean> {
+export async function restoreAccount(db: Db, input: { requestId: ObjectId; ownerId: ObjectId; now?: Date; via?: "ops_cli" | "admin"; actorId?: ObjectId | null }): Promise<boolean> {
   const now = input.now ?? new Date();
   const session = db.client.startSession();
   let done = false;
@@ -326,7 +326,10 @@ export async function restoreAccount(db: Db, input: { requestId: ObjectId; owner
       if (user.modifiedCount !== 1) throw new Error("The account is not in the deleting state any more; nothing was changed.");
       await db
         .collection(AUDIT_LOGS_COLLECTION)
-        .insertOne({ schemaVersion: 1, actorId: null, action: "account.restored", subject: { type: "user", id: input.ownerId }, data: { deletionRequestId: input.requestId, via: "ops_cli" }, at: now }, { session });
+        .insertOne(
+          { schemaVersion: 1, actorId: input.actorId ?? null, action: "account.restored", subject: { type: "user", id: input.ownerId }, data: { deletionRequestId: input.requestId, via: input.via ?? "ops_cli" }, at: now },
+          { session },
+        );
       done = true;
     });
   } finally {

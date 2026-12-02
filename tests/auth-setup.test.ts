@@ -148,8 +148,8 @@ describe("log in (F09): only active users get a session", () => {
     expect(err.body?.code).toBe("INVALID_EMAIL_OR_PASSWORD");
   });
 
-  it("the paused-account message uses the configured product name", () => {
-    expect(AUTH_MESSAGES.ACCOUNT_SUSPENDED).toBe(`Your account is paused. Contact the ${SITE.name} team.`);
+  it("the suspended-account message names the contact email (F34)", () => {
+    expect(AUTH_MESSAGES.ACCOUNT_SUSPENDED).toBe(`Your account is suspended. Contact us at ${SITE.contactEmail}.`);
   });
 });
 

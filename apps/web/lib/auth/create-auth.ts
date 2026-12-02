@@ -112,7 +112,9 @@ export function createAuth({ config, database, invites, plugins = [], logError =
           // sign-up, change password), after the password was checked, so a wrong password still
           // gets the generic "incorrect" answer and this answer never reveals that an email exists.
           // `suspended` and `deleting` (account deletion in progress) are both refused; F33: a deleted
-          // account (`deleting`, within its 30 days) gets its own plain answer, ACCOUNT_CLOSED.
+          // account (`deleting`, within its 30 days) gets its own plain answer, ACCOUNT_CLOSED. F34: a
+          // `suspended` one (an admin suspended it, I6) gets ACCOUNT_SUSPENDED "Your account is suspended.
+          // Contact us at <SITE.contactEmail>."
           before: async (session, ctx) => {
             const user = ctx ? await ctx.context.internalAdapter.findUserById(session.userId) : null;
             const status = (user as { status?: unknown } | null)?.status;

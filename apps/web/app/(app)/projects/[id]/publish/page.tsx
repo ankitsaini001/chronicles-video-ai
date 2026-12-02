@@ -71,6 +71,7 @@ const CHANGED: Record<InvalidationReason, string> = {
   caption_edit: "you changed the caption",
   instagram_disconnected: "Instagram was disconnected",
   instagram_account_changed: "you connected another Instagram account",
+  account_suspended: "your account was paused",
 };
 
 type FormOptions = { again: string | null; banner?: { title: string; text: string } | null; initialMode?: "now" | "scheduled"; initialScheduledAt?: string | null; cancelPostId?: string | null; badge?: string };

@@ -70,7 +70,17 @@ export async function findUnconfirmedPostOfOwner(db: Db, ownerId: ObjectId | str
 }
 
 /** Why an approval was cancelled (stored on the post; plain words come from the notification). */
-export type InvalidationReason = "narration_edit" | "voice_switch" | "revision" | "restore" | "caption_fix" | "caption_edit" | "instagram_disconnected" | "instagram_account_changed";
+export type InvalidationReason =
+  | "narration_edit"
+  | "voice_switch"
+  | "revision"
+  | "restore"
+  | "caption_fix"
+  | "caption_edit"
+  | "instagram_disconnected"
+  | "instagram_account_changed"
+  /** F34: an admin suspended the account (I6). */
+  | "account_suspended";
 
 export interface PostApproval {
   /** A NEW id for every approval (H2), part of `publishKey`. */

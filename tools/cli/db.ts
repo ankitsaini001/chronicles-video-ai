@@ -10,6 +10,7 @@ import {
   ensureIndexes,
   eraseAccountNow,
   explainDbError,
+  findMakeAdminTarget,
   findPendingAccountDeletion,
   getDb,
   INDEX_FEATURES,
@@ -19,6 +20,7 @@ import {
   isUnconfirmedPost,
   IN_FLIGHT_POST_STATES,
   listInvites,
+  makeAdmin,
   normalizeEmail,
   passwordsIn,
   ping,
@@ -45,14 +47,17 @@ import { getInngest, JOB_CANCELLED } from "../../apps/web/inngest/client";
  *        (F30 ops) settle a post whose publish was never confirmed, after checking the creator's
  *        Instagram by hand. Any owner. Prints what it will change; changes nothing without --apply.
  *   npm run db -- restore-account <email> [--apply]
- *        (F33 ops, until the admin page F34) undo an account deletion within its 30 days: the account
- *        is active again, the deletion request cancelled. Dry run without --apply.
+ *        (F33 ops; since F34 also the Restore button on /admin → Users) undo an account deletion within
+ *        its 30 days: the account is active again, the deletion request cancelled. Dry run without --apply.
  *   npm run db -- delete-account <email> [--apply]
  *        (F33 ops) a user emailed "delete my account": exactly what Settings → Delete account does (B3),
  *        without their password. Refused while one of their posts is being published. Dry run without --apply.
  *   npm run db -- erase-account-now <email> [--apply]
  *        (F33, the founder's own test only) a pending account deletion is erased at the NEXT daily run
  *        instead of after 30 days (its eraseAfter becomes now). Dry run without --apply.
+ *   npm run db -- make-admin <email> [--apply]
+ *        (F34) give an existing, active account the admin role (the /admin page). Run once by the founder for
+ *        his own account. Audit `user.made_admin` (via ops_cli). Dry run without --apply.
  * Exit codes: 0 = ok, 1 = failed, 2 = usage error.
  */
 
@@ -66,7 +71,8 @@ const USAGE = `Usage:
   npm run db -- clear-unconfirmed-post <postId> --not-posted [--apply]
   npm run db -- delete-account <email> [--apply]
   npm run db -- restore-account <email> [--apply]
-  npm run db -- erase-account-now <email> [--apply]`;
+  npm run db -- erase-account-now <email> [--apply]
+  npm run db -- make-admin <email> [--apply]`;
 
 const INSTAGRAM_LINK = /^https:\/\/(www\.)?instagram\.com\/[^\s]+$/;
 
@@ -81,7 +87,8 @@ type Parsed =
   | { command: "clear-unconfirmed-post"; postId: string; outcome: { published: string } | "not_posted"; apply: boolean }
   | { command: "restore-account"; email: string; apply: boolean }
   | { command: "erase-account-now"; email: string; apply: boolean }
-  | { command: "delete-account"; email: string; apply: boolean };
+  | { command: "delete-account"; email: string; apply: boolean }
+  | { command: "make-admin"; email: string; apply: boolean };
 
 /** Read and check the command line before anything connects. Returns an error text on bad input. */
 function parseCommand(argv: string[]): Parsed | string {
@@ -125,7 +132,8 @@ function parseCommand(argv: string[]): Parsed | string {
       }
       case "delete-account":
       case "restore-account":
-      case "erase-account-now": {
+      case "erase-account-now":
+      case "make-admin": {
         const { values, positionals } = parseArgs({ args: rest, options: { apply: { type: "boolean" } }, allowPositionals: true, strict: true });
         if (positionals.length !== 1) return `"${command}" needs exactly one email.`;
         const normalized = normalizeEmail(positionals[0] ?? "");
@@ -193,7 +201,7 @@ export async function runDbCommand(argv: string[], print: Print, env: NodeJS.Pro
           const r = await removeInvite(db, parsed.email);
           safePrint(
             r.removed
-              ? [`Removed the invite for ${r.email}.`, "  This only stops future sign-ups: if they already have an account, it keeps working (suspend it from the admin page, F34)."]
+              ? [`Removed the invite for ${r.email}.`, "  This only stops future sign-ups: if they already have an account, it keeps working (suspend it on /admin → Users)."]
               : [`${r.email} is not on the invite list. Nothing changed.`],
           );
           return 0;
@@ -216,6 +224,8 @@ export async function runDbCommand(argv: string[], print: Print, env: NodeJS.Pro
         return await accountDeletionCommand(db, parsed, safePrint);
       case "delete-account":
         return await deleteAccountCommand(db, parsed, env, safePrint);
+      case "make-admin":
+        return await makeAdminCommand(db, parsed, safePrint);
     }
   } catch (error) {
     if (error instanceof InviteInputError) {
@@ -391,6 +401,30 @@ async function deleteAccountCommand(db: ReturnType<typeof getDb>, parsed: Extrac
   }
   print(lines);
   return 0;
+}
+
+/**
+ * F34: the first admin. The founder runs it once on the real database for his own (already signed-up)
+ * account; the /admin page and the Admin link appear at the next page load. Prints the plan; writes only
+ * with --apply (one transaction: role admin + audit `user.made_admin`, `via: ops_cli`).
+ */
+async function makeAdminCommand(db: ReturnType<typeof getDb>, parsed: Extract<Parsed, { command: "make-admin" }>, print: Print): Promise<number> {
+  const found = await findMakeAdminTarget(db, parsed.email);
+  if (!found.ok) {
+    print([`${found.reason} Nothing changed.`]);
+    return 1;
+  }
+  print([
+    `Account ${found.user.email} in ${db.databaseName}: ${found.user.status}, role ${found.user.role}`,
+    "Plan: make it an admin. It can then open /admin (invite list, users, API costs) from the Admin link in the top bar.",
+  ]);
+  if (!parsed.apply) {
+    print(["Nothing changed. Run the same command with --apply to do it."]);
+    return 0;
+  }
+  const done = await makeAdmin(db, { userId: found.user._id });
+  print([done ? `Done: ${found.user.email} is an admin. Reload the app to see the Admin link.` : "It changed meanwhile (already an admin, or no longer active). Nothing changed."]);
+  return done ? 0 : 1;
 }
 
 // Run when called directly (npm run db -- ...).
