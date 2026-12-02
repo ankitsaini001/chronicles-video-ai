@@ -53,7 +53,8 @@ In plain words, the choices made while building (the approved plan above is unch
 - **The daily cap:** 50 sent reset emails per **India day** (midnight to midnight IST), for the whole app (Resend's free plan allows 100 a day). Only emails really sent count; a failed send gives its place back.
 - **Not switched on:** without `RESEND_API_KEY` A7 answers `503 EMAIL_NOT_CONFIGURED`; the Forgot password page already knows when it loads and shows "Password reset by email isn't switched on yet. Contact us at <contact email>." (no form).
 - **Where `via` is stored:** on the reset link's row in `verification` (`via: "email" | "admin"`); `value` stays the user id exactly as Better Auth would write it. The audit entry `user.password_reset` copies it.
-- **The token:** 32 random bytes (43 characters). It only exists in the database row, the email and the admin's one-time answer; never in a log, the audit log or the admin's user details (`resetLink` shows only the expiry). The reset page sends no Referer, loads nothing from other sites and isn't indexed.
+- **The token:** 32 random bytes (43 characters). It only exists in the email and the admin's one-time answer; the database keeps only its SHA-256 (after the code review). Never in a log (`next dev` doesn't log `/reset-password?…` requests), the audit log or the admin's user details (`resetLink` shows only the expiry). The reset page sends no Referer, loads nothing from other sites and isn't indexed. The token stays in the address bar, so reloading the form still works.
+- **A failed email doesn't break an older link** (after the code review): the new link is saved, the email is sent, and only then are the older links deleted. If the email fails (a Resend timeout too), only the new link is removed.
 - **The admin's link** uses the app's own address (`BETTER_AUTH_URL`), like the Instagram callback. Admins can also make one for a manager or another admin (only "your own account" and "deleting" are refused).
 - **Closing an account** (Settings → Delete account) also deletes its open reset link.
 - **The email:** plain text + simple HTML with a dark header, "Reset your password", a gold **Reset password** button, the link written out, "Works once, for 1 hour. If you didn't ask for this, ignore this email." No name, no images, no tracking.
@@ -69,7 +70,7 @@ Proposed new bullet in "4. Services that process data for us", after ElevenLabs:
 2. ✅ Server: A7, A6, I7, the email sender (Resend + stand-in), limits and daily cap, audit; unit tests.
 3. ✅ Screens: the pages, the login link, the admin dialog and panel note.
 4. ✅ Tests: e2e on `bytereel_test` with the email stand-in.
-5. ✅ Docs: API.md (§3.1, §3.2, §3.5, A6, A7, §3.7, I5, I7, §12, §13), DATABASE.md (§4.4, §4.6, §4.16, §7.2), ARCHITECTURE (D3, §10.1, §11, §24.3, §26.2), openapi, `.env.example`, this file, the tracker; Privacy sentence drafted above for the founder's OK. ⬜ Code review and fixes.
+5. ✅ Docs: API.md (§3.1, §3.2, §3.5, A6, A7, §3.7, I5, I7, §12, §13), DATABASE.md (§4.4, §4.6, §4.16, §7.2), ARCHITECTURE (D3, §10.1, §11, §24.3, §26.2), openapi, `.env.example`, this file, the tracker; Privacy sentence drafted above for the founder's OK. ✅ Code review and fixes (see "Code review" below).
 6. ⬜ Founder test.
 
 ## How we test it (done when all are ticked)
@@ -79,8 +80,18 @@ Proposed new bullet in "4. Services that process data for us", after ElevenLabs:
 - [x] Limits: per email, per IP, and the daily cap
 - [x] Without a Resend key the page says reset by email isn't switched on
 - [x] Admin reset link: shown once, a new one cancels the old one, managers can't create one, not for yourself
-- [ ] Code review passed (code-reviewer agent)
+- [x] Code review passed (code-reviewer agent): no MUST items; SHOULD 2 and NICE 3, 4, 6, 7, 8 fixed
 - [ ] Founder tested it and said OK
+
+## Code review (2026-12-02)
+No MUST items. Fixed:
+- **SHOULD 2, the token in the dev log:** `next dev` printed every request with its address, so `/reset-password?token=…` would show the token in the terminal. `apps/web/next.config.ts` now tells Next not to log those requests (`logging.incomingRequests.ignore`); our own code only ever logs the API path, never a query.
+- **NICE 3, a failed email killed the older link:** now the new link is saved, the email sent, and only then the older links deleted. A failed send (a timeout too) removes only the new link. The admin's link stays one transaction (nothing to wait for).
+- **NICE 4 + 8, the status check:** creating a link (email or admin) and A6 now check "active or suspended" with a guarded write on the user inside the transaction, so they can't slip past a Delete account happening at the same moment; the duplicate checks before the I7 transaction are gone.
+- **NICE 7, the token stored hashed:** the database keeps only the token's SHA-256; the reset page and A6 hash the token they receive. No migration (no old rows exist). DATABASE.md §4.4 and Q15 updated.
+- **NICE 6, outdated doc lines:** DATABASE.md (`emailVerified`, notifications, passwords, Q15) and ARCHITECTURE's risk table.
+- Skipped on purpose: **NICE 5** (removing the token from the address bar): kept, so reloading the form works.
+- Waiting for the founder: the per-email limit (3 per hour → 3 per 24 hours) is not changed yet.
 
 ## Founder test
 **A. On your computer, no account needed (nothing is sent; the email is written as a file):**
@@ -106,3 +117,4 @@ Proposed new bullet in "4. Services that process data for us", after ElevenLabs:
 | 2026-12-02 | Plan approved by the founder ("start"): self-service reset by email via Resend + admin link as backup; domain later (F38) |
 | 2026-12-02 | Design approved ("ok"): the Log in card reused, no new Stitch screen (reference `runs/f35-design/old-reset.png`) |
 | 2026-12-02 | Built: A7 + A6 answered by our auth handler (one transaction for the reset), I7 admin link + I5 `resetLink`, the email (Resend by plain `fetch`, or the local outbox), limits + daily cap (50 per India day), the pages, the admin dialog; B3 also deletes open links. Unit 1,520 (51 new), e2e F35 58/58, F34 110/110, F33 73/73, F09 49/49 (its login-link check updated and a stale `deleting` check fixed), F11 44/44; `next build` OK. Status 🧪 Testing: next the code review, then the founder's test (Privacy sentence waiting for the OK) |
+| 2026-12-02 | Code review: no MUST items. Fixed SHOULD 2 (dev log ignores `/reset-password?…`), NICE 3 (older link deleted only after the email was sent), NICE 4 + 8 (guarded user write inside the transactions), NICE 7 (only the token's SHA-256 stored), NICE 6 (outdated doc lines); NICE 5 kept as is (token stays in the address). Per-email limit change (3 per 24 h) waits for the founder. Unit 1,522, e2e F35 58/58, F34 110/110 (one transient CLI hiccup on the first run, clean on the rerun), F33 73/73, F09 49/49; `next build` OK. Next: the founder's test |
