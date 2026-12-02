@@ -40,7 +40,7 @@ A creator who forgot their password resets it **by themselves**: "Forgot passwor
 2. Email service: **Resend** (free plan).
 3. **Forgot password?** is always shown; everything is built now; only the domain part waits.
 4. The admin reset link stays as a backup, admins only.
-5. (2026-12-02, after the code review) The per-email limit is **3 per 24 hours** instead of 3 per hour.
+5. (2026-12-02, after the code review) The per-email limit is **3 per day (India time)** instead of 3 per hour (first built as 3 per 24 hours; changed after the settings review on 2026-12-02 so "per day" means the same India day as the app-wide limit, midnight to midnight IST).
 6. (2026-12-02) The Privacy sentence below is OK'd and is now on the Privacy page.
 7. (2026-12-02) The email limits are **editable by admins** in Admin → Settings → "Password reset emails" (the start of F36's global settings): per email address per 24 hours (1–10, default 3) and per day for the whole app (0–100, default 50; 0 switches reset by email off). The per-IP limit stays 10 per hour.
 
@@ -62,7 +62,7 @@ In plain words, the choices made while building (the approved plan above is unch
 - **Closing an account** (Settings → Delete account) also deletes its open reset link.
 - **The email:** plain text + simple HTML with a dark header, "Reset your password", a gold **Reset password** button, the link written out, "Works once, for 1 hour. If you didn't ask for this, ignore this email." No name, no images, no tracking.
 - **Tests never email anyone:** with `EMAIL_OUTBOX_DIR` the email is written as two files (`.txt` + `.html`) into a folder inside the project. That works with `npm run dev`; in production it is refused (only the automated test server may use it, with `E2E_FAKE_EMAIL=1` on the test database). On the test database the real Resend is never used.
-- **Admin → Settings (decision 7):** the global `settings` document (`_id: "global"`) now exists with its first section, `emails`. A7 reads it on every request (no cache: A7 is rare), so a change applies at once; if the database can't be read, the defaults are used and logged. The per-address window is a fixed 24 hours (a new counter, `reset-email-email-24h`); a daily limit lowered below today's count stops today's emails; 0 = switched off, with its own message (the same for every email). Saving is one transaction with the version check and an audit entry `settings.updated { from, to }`. Files: `packages/db/src/settings.ts`, `apps/web/app/api/v1/admin/settings/route.ts`, `apps/web/lib/admin/settings.ts`, `apps/web/components/admin/SettingsPanel.tsx`, the admin page.
+- **Admin → Settings (decision 7):** the global `settings` document (`_id: "global"`) now exists with its first section, `emails`. A7 reads it on every request (no cache: A7 is rare), so a change applies at once; if the database can't be read, the defaults are used and logged. The per-address limit counts per India day, midnight to midnight IST, the same day as the app-wide limit (counter `reset-email-email-day`), so "try again tomorrow" is exact; a daily limit lowered below today's count stops today's emails; 0 = switched off, with its own message (the same for every email). Saving is one transaction with the version check and an audit entry `settings.updated { from, to }`. Files: `packages/db/src/settings.ts`, `apps/web/app/api/v1/admin/settings/route.ts`, `apps/web/lib/admin/settings.ts`, `apps/web/components/admin/SettingsPanel.tsx`, the admin page.
 - **No new index, no new npm package, no cost.** Files: `packages/db/src/password-reset.ts`, `apps/web/lib/email/` (settings, sender, the email), `apps/web/lib/auth/password-reset.ts` (sending after the answer), `apps/web/lib/auth/handler.ts` (A6, A7), `apps/web/app/forgot-password`, `apps/web/app/reset-password`, `apps/web/components/auth/ForgotPasswordForm.tsx`, `ResetPasswordForm.tsx`, `ResetBits.tsx`, I7 `apps/web/app/api/v1/admin/users/[userId]/password-reset-links/route.ts`, the Users panel.
 
 ## Privacy sentence (OK'd by the founder 2026-12-02; on the Privacy page since then, "Last updated 2 December 2026")
@@ -75,7 +75,7 @@ The bullet in "4. Services that process data for us", after ElevenLabs:
 3. ✅ Screens: the pages, the login link, the admin dialog and panel note.
 4. ✅ Tests: e2e on `bytereel_test` with the email stand-in.
 5. ✅ Docs: API.md (§3.1, §3.2, §3.5, A6, A7, §3.7, I5, I7, §12, §13), DATABASE.md (§4.4, §4.6, §4.16, §7.2), ARCHITECTURE (D3, §10.1, §11, §24.3, §26.2), openapi, `.env.example`, this file, the tracker; Privacy sentence drafted above for the founder's OK. ✅ Code review and fixes (see "Code review" below).
-6. ✅ Founder decisions 5–7 (2026-12-02): the per-email limit 3 per 24 hours; the Privacy bullet; Admin → Settings with the editable email limits (the `settings` document, I11/I12, admins only; A7 reads it directly, no cache; a daily limit of 0 shows "Password reset by email is switched off for now. Contact us at …").
+6. ✅ Founder decisions 5–7 (2026-12-02): the per-email limit 3 per day (India time); the Privacy bullet; Admin → Settings with the editable email limits (the `settings` document, I11/I12, admins only; A7 reads it directly, no cache; a daily limit of 0 shows "Password reset by email is switched off for now. Contact us at …").
 7. ⬜ Founder test.
 
 ## How we test it (done when all are ticked)
@@ -98,7 +98,16 @@ No MUST items. Fixed:
 - **NICE 7, the token stored hashed:** the database keeps only the token's SHA-256; the reset page and A6 hash the token they receive. No migration (no old rows exist). DATABASE.md §4.4 and Q15 updated.
 - **NICE 6, outdated doc lines:** DATABASE.md (`emailVerified`, notifications, passwords, Q15) and ARCHITECTURE's risk table.
 - Skipped on purpose: **NICE 5** (removing the token from the address bar): kept, so reloading the form works.
-- The per-email limit (3 per hour → 3 per 24 hours) was then approved by the founder and built (decision 5).
+- The per-email limit (3 per hour → 3 per day, India time) was then approved by the founder and built (decision 5).
+
+## Settings review (2026-12-02)
+No MUST items. Fixed:
+- **S1, one meaning of "day":** the per-address limit now counts per India day (midnight to midnight IST), like the app-wide limit. The setting is now called `resetPerAddressPerDay`, the field "Reset emails per email address, per day (India time) (1–10)". Rate-limit rules can shift their window (`offsetSeconds`); only this rule uses it.
+- **S2, the limit when the email is really sent:** the email step reads the daily limit again just before sending, so a limit switched to 0 (or lowered) after the request still stops the email; a limit of 0 never takes a place.
+- **N1, accepted risk:** a very low daily limit could reveal whether an address has an account. Documented in API.md A7 ("keep it at 5 or more"); nothing on screen.
+- **N2, focus:** after a stale save the focus goes to "Reload settings"; after another problem to the message; a failed reload keeps the Reload button.
+- **N3:** one shared transaction helper (`packages/db/src/transaction.ts`) for admin, password reset and settings; behaviour unchanged (F34 e2e 110/110).
+- **N4, docs:** the counter name, how two first saves end (a write conflict, then 409), the planned F36 schemas marked in openapi.
 
 ## Founder test
 **A. On your computer, no account needed (nothing is sent; the email is written as a file):**
@@ -109,7 +118,7 @@ No MUST items. Fixed:
 5. Log in with the new password. Open the same email link again: "This reset link is invalid or has expired."
 6. Try an email that has no account: the page says the same "Check your inbox", but no new file appears in the folder.
 7. As an admin: Admin → Users → a creator → **Create reset link** → Copy. The panel then says "A reset link is open, expires …". On your own row the button is greyed out.
-8. As an admin: Admin → **Settings** (only admins see this tab). Change "Reset emails per email address, per 24 hours" to 1 and Save ("Saved."). Ask for a reset link twice for the same address: the second time the page says "Too many reset requests for this email. Please try again tomorrow." Set it back to 3.
+8. As an admin: Admin → **Settings** (only admins see this tab). Change "Reset emails per email address, per day (India time)" to 1 and Save ("Saved."). Ask for a reset link twice for the same address: the second time the page says "Too many reset requests for this email. Please try again tomorrow." Set it back to 3.
 9. Still in Settings: set "Reset emails per day for the whole app" to 0 and Save. Forgot password now says "Password reset by email is switched off for now. Contact us at …". Set it back to 50. "Sent today: N of 50" shows how many went out today (India day).
 10. Open /privacy: section 4 lists **Resend** after ElevenLabs.
 11. Remove the `EMAIL_OUTBOX_DIR` line and restart: Forgot password now says "Password reset by email isn't switched on yet. Contact us at …".
@@ -129,3 +138,4 @@ No MUST items. Fixed:
 | 2026-12-02 | Built: A7 + A6 answered by our auth handler (one transaction for the reset), I7 admin link + I5 `resetLink`, the email (Resend by plain `fetch`, or the local outbox), limits + daily cap (50 per India day), the pages, the admin dialog; B3 also deletes open links. Unit 1,520 (51 new), e2e F35 58/58, F34 110/110, F33 73/73, F09 49/49 (its login-link check updated and a stale `deleting` check fixed), F11 44/44; `next build` OK. Status 🧪 Testing: next the code review, then the founder's test (Privacy sentence waiting for the OK) |
 | 2026-12-02 | Code review: no MUST items. Fixed SHOULD 2 (dev log ignores `/reset-password?…`), NICE 3 (older link deleted only after the email was sent), NICE 4 + 8 (guarded user write inside the transactions), NICE 7 (only the token's SHA-256 stored), NICE 6 (outdated doc lines); NICE 5 kept as is (token stays in the address). Per-email limit change (3 per 24 h) waits for the founder. Unit 1,522, e2e F35 58/58, F34 110/110 (one transient CLI hiccup on the first run, clean on the rerun), F33 73/73, F09 49/49; `next build` OK. Next: the founder's test |
 | 2026-12-02 | Founder decisions 5–7 ("ok to both", "start"): the per-email limit is 3 per 24 hours; the Privacy bullet is on /privacy (updated 2 December 2026); Admin → Settings → "Password reset emails" (admins only) with the two editable limits, the start of the global settings (I11/I12, the `settings` document, audit `settings.updated`); 0 per day switches reset by email off. Unit 1,546, e2e F35 75/75, F34 110/110, F33 73/73 (one dropped connection on the first run, clean on the rerun), F09 49/49; `next build` OK. Next: the founder's test |
+| 2026-12-02 | Settings review (no MUST items): S1 per-address limit per India day (setting renamed `resetPerAddressPerDay`), S2 the daily limit re-read when sending (0 never sends), N1 documented, N2 focus, N3 shared transaction helper, N4 docs. Unit 1,549, e2e F35 75/75, F34 110/110, F33 73/73; `next build` OK. Next: the founder's test |

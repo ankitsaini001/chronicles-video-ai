@@ -389,7 +389,7 @@ Your own entry, added in F07 before any admin exists, looks like this (Q14): `{ 
 - **Which IP (F08):** on Vercel the IP comes from `X-Forwarded-For`, which Vercel writes itself. Anywhere else (your computer, a plain `next start`) that header is whatever the caller sent, so it is ignored and all requests share one counter (`untrusted-network`); a made-up address never buys extra attempts. The code: `packages/db/src/rate-limit.ts` (counters) and `apps/web/lib/auth/handler.ts` (which IP).
 - A plain hash of an IP address could be guessed back by trying every IP; we accept that because a counter lives at most one hour.
 
-**As built (F35):** the password-reset counters `reset-password-ip` (A6, 5 / 15 min), `reset-email-ip` (A7, 10 / hour), `reset-email-email-24h` (A7, per lowercased email, known or not, in a fixed 24-hour window; the limit is the admin's setting `emails.resetPerAddressPer24h`, default 3; hashed like every subject; named `reset-email-email` with a 1-hour window before the founder's change of 2026-12-02, renamed so the two windows never share a counter) and **the app-wide daily cap of reset emails**: one counter per India (IST) day, `_id: "reset-email-day:app:<YYYY-MM-DD>"`, `count` = emails really sent that day, `expiresAt` = the next midnight IST. It is read before A7 answers (at or above the admin's daily limit `emails.resetPerDayApp`, default 50 → 429; a limit lowered below today's count stops today's emails) and taken atomically before each email (`count < limit` in the filter; at the cap the upsert's duplicate `_id` is refused = full); a failed send gives the place back (`count − 1`).
+**As built (F35):** the password-reset counters `reset-password-ip` (A6, 5 / 15 min), `reset-email-ip` (A7, 10 / hour), `reset-email-email-day` (A7, per lowercased email, known or not, per **India day**, midnight to midnight IST, the same day as the daily cap: a day-long window shifted by the rule's `offsetSeconds`; the limit is the admin's setting `emails.resetPerAddressPerDay`, default 3; hashed like every subject; earlier names during F35: `reset-email-email` (1 hour) and `reset-email-email-24h` (UTC day), never sharing ids with this one) and **the app-wide daily cap of reset emails**: one counter per India (IST) day, `_id: "reset-email-day:app:<YYYY-MM-DD>"`, `count` = emails really sent that day, `expiresAt` = the next midnight IST. It is read before A7 answers (at or above the admin's daily limit `emails.resetPerDayApp`, default 50 → 429; a limit lowered below today's count stops today's emails) and taken atomically before each email (`count < limit` in the filter; at the cap the upsert's duplicate `_id` is refused = full); a failed send gives the place back (`count − 1`).
 
 **Indexes:** TTL on `expiresAt` (`expireAfterSeconds: 0`). The `_id` itself is the lookup key, so no other index is needed.
 
@@ -845,19 +845,19 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 {
   _id: "global",
   version: 2,
-  emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 },
+  emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 },
   updatedAt: ISODate("2026-12-02T10:00:00.000Z"),
   updatedBy: ObjectId("67330a009f1e4b2a7c0d0001")
 }
 ```
 | Field | Type | Meaning | Default |
 |---|---|---|---|
-| `emails.resetPerAddressPer24h` | int 1–10 | Password-reset emails one email address may ask for (A7) in a fixed 24-hour window, counted the same for addresses with and without an account | 3 |
+| `emails.resetPerAddressPerDay` | int 1–10 | Password-reset emails one email address may ask for (A7) per India day (midnight to midnight IST), counted the same for addresses with and without an account | 3 |
 | `emails.resetPerDayApp` | int 0–100 | Password-reset emails the whole app sends per India day; **0 switches reset by email off** (A7 `503 EMAIL_RESET_OFF`); 100 = Resend's free daily limit | 50 |
 
 - **No document yet** (nobody saved) → `version: 0` and the defaults; a missing or out-of-range stored field → its default. A7 uses `readSettingsOrDefaults`: if the read fails, the defaults (and a log line).
 - **No cache** (unlike the 60 s planned above): A7 is rare and rate limited, so it reads the document on every request and a save applies at once. F36 may add the cache when hotter paths (every generation) read it.
-- **Saving (I12):** ONE transaction: the conditional write on `version` (the version the page read → +1; the first save inserts `version: 1`, a second first save hits the duplicate `_id`) + audit `settings.updated` (§4.16). Another admin's save in between → `409 STALE_VERSION`. The same values → nothing written, no audit.
+- **Saving (I12):** ONE transaction: the conditional write on `version` (the version the page read → +1; the first save inserts `version: 1`; two first saves at the same moment: the second one's insert hits a write conflict inside its transaction, MongoDB retries it, the retry reads version 1 ≠ the expected 0 → `409 STALE_VERSION`) + audit `settings.updated` (§4.16). Another admin's save in between → `409 STALE_VERSION`. The same values → nothing written, no audit.
 - The per-IP limit of A7 (10 / hour) is fixed in code, not a setting.
 
 **Indexes:** none needed (one document).

@@ -285,7 +285,7 @@ A. By email (self-service)
       → POST /api/auth/request-password-reset { email }                      (A7, anonymous)
       checks: Origin → JSON → email switched on (else 503 EMAIL_NOT_CONFIGURED) → the admin's email settings
               (Admin → Settings, I11/I12; daily limit 0 → 503 EMAIL_RESET_OFF) → 10 / h per IP → body { email }
-              → per email the setting (default 3) in a fixed 24-hour window (known or not, hashed key)
+              → per email the setting (default 3) per India day (known or not, hashed key)
               → app-wide daily cap (the setting, default 50 sent emails per IST day, else 429 RESET_EMAIL_DAILY_LIMIT)
       → ALWAYS 200 { status: true }   (the same answer for every email: no account enumeration)
       AFTER the answer (Next after(), so the timing doesn't tell either):
@@ -356,7 +356,7 @@ C. Setting the password (both)
 | | |
 |---|---|
 | Auth | anonymous · Origin check |
-| Rate limit | 10 / hour per IP (`reset-email-ip`, fixed) and, per lowercased email, the admin's setting `emails.resetPerAddressPer24h` (default **3**, 1–10) in a fixed **24-hour** window (`reset-email-email-24h`, the key is a hash; counted for unknown emails too) · app-wide the setting `emails.resetPerDayApp` (default **50** sent reset emails per IST day, 0–100; **0 = switched off**). Founder 2026-12-02 |
+| Rate limit | 10 / hour per IP (`reset-email-ip`, fixed) and, per lowercased email, the admin's setting `emails.resetPerAddressPerDay` (default **3**, 1–10) per **India day**, midnight to midnight IST, the same day as the app-wide cap (`reset-email-email-day`, the key is a hash; counted for unknown emails too; review S1) · app-wide the setting `emails.resetPerDayApp` (default **50** sent reset emails per IST day, 0–100; **0 = switched off**). Founder 2026-12-02. **Accepted risk (review N1):** a very low daily limit can reveal whether an address has an account (the cap only counts emails really sent, so an attacker who sees it fill up after asking for an address learns it exists); keep it at 5 or more |
 | Body | `email` string, valid, ≤ 254 (lowercased by the server) (required). Any other field (e.g. Better Auth's `redirectTo`) → `400 INVALID_INPUT` |
 | Success | `200` `{ "status": true }`, **the same for every valid email** (with an account, without one, `deleting`). The lookup and the email happen after the answer (§3.5 A) |
 | Errors | `EMAIL_NOT_CONFIGURED` 503 · `EMAIL_RESET_OFF` 503 (daily limit 0) · `RESET_EMAIL_DAILY_LIMIT` 429 (+ `Retry-After` to midnight IST) · `TOO_MANY_ATTEMPTS` 429 (+ `Retry-After`) · `INVALID_EMAIL` / `INVALID_INPUT` 400 · `PAYLOAD_TOO_LARGE` 413 · `FORBIDDEN_ORIGIN` 403 |
@@ -397,7 +397,7 @@ C. Setting the password (both)
 | A5 change password | 5 / 15 min | user | same |
 | A6 reset password | 5 / 15 min | IP | same (F35: `reset-password-ip`) |
 | A7 request a reset email (F35) | 10 / hour | IP | `429 TOO_MANY_ATTEMPTS` "Too many reset requests. Please wait an hour and try again." + `Retry-After` |
-| A7 request a reset email (F35) | the setting `emails.resetPerAddressPer24h`, default **3 / 24 hours** (fixed window, founder 2026-12-02) | lowercased email (hashed; known or not; rule `reset-email-email-24h`) | `429 TOO_MANY_ATTEMPTS` "Too many reset requests for this email. Please try again tomorrow." + `Retry-After` |
+| A7 request a reset email (F35) | the setting `emails.resetPerAddressPerDay`, default **3 per India day** (midnight to midnight IST; founder 2026-12-02, review S1) | lowercased email (hashed; known or not; rule `reset-email-email-day`, a day window shifted by `offsetSeconds` = IST) | `429 TOO_MANY_ATTEMPTS` "Too many reset requests for this email. Please try again tomorrow." + `Retry-After` to midnight IST |
 | A7 daily cap (F35) | the setting `emails.resetPerDayApp`, default **50 sent emails per IST day, app-wide** (0–100; Resend's free plan allows 100 a day; **0 switches reset by email off**: `503 EMAIL_RESET_OFF`) | the app (`reset-email-day:app:<YYYY-MM-DD>`) | `429 RESET_EMAIL_DAILY_LIMIT` "Too many reset emails today. Try again tomorrow or contact us at <contact email>." + `Retry-After` to midnight IST. Only emails really sent count |
 | A4 get-session | 120 / min | IP | same |
 
@@ -2187,7 +2187,7 @@ Success `200` → `{ from, to, totals: { estCostInr, calls }, groups: [{ key, ca
 #### I11. `GET /api/v1/admin/settings` — Global settings
 **As built (F35, founder 2026-12-02): only the `emails` section** (the password-reset email limits); F36 adds `maintenance`, `limits`, `ceilings`, `models` and `voices` (the planned shape below) to the same document and endpoints. **Admins only** (`access: "admin"`; a manager or a creator → `403 FORBIDDEN` `admin_only`); the shared admin counter. Never saved → `version: 0` with the defaults. Plus a read-only `resetEmailsToday { sent, resetsAt }` (this India day) for the page's "Sent today: N of M".
 ```json
-{ "version": 2, "emails": { "resetPerAddressPer24h": 3, "resetPerDayApp": 50 }, "updatedAt": "2026-12-02T10:00:00.000Z", "updatedBy": "67330a009f1e4b2a7c0d0001", "resetEmailsToday": { "sent": 4, "resetsAt": "2026-12-02T18:30:00.000Z" } }
+{ "version": 2, "emails": { "resetPerAddressPerDay": 3, "resetPerDayApp": 50 }, "updatedAt": "2026-12-02T10:00:00.000Z", "updatedBy": "67330a009f1e4b2a7c0d0001", "resetEmailsToday": { "sent": 4, "resetsAt": "2026-12-02T18:30:00.000Z" } }
 ```
 Planned for F36 (`Settings`, the remaining sections):
 ```json
@@ -2207,10 +2207,10 @@ Planned for F36 (`Settings`, the remaining sections):
 ```
 
 #### I12. `PUT /api/v1/admin/settings` — Update settings
-**As built (F35):** body `{ expectedVersion, emails: { resetPerAddressPer24h, resetPerDayApp } }` (strict; both fields required; whole numbers): `resetPerAddressPer24h` **1–10** (reset emails per email address in a fixed 24-hour window), `resetPerDayApp` **0–100** (reset emails per India day for the whole app; **0 switches reset by email off**; 100 = Resend's free daily limit). The per-IP limit (10 / hour) is fixed. ONE transaction: the conditional write on `version` (expected → +1; the first save inserts version 1) + audit `settings.updated` `{ from: { emails: {…} }, to: { emails: {…} } }` (only the changed fields; the admin as actor). Nothing changed → `200` with the same version, no audit. **No cache:** A7 reads the document on every request (it is rare and rate limited), so a save applies to the next request (ARCHITECTURE §8.16 planned a 60 s cache; F36 may add it for hotter reads). Success `200` → the same shape as I11. Errors: `400 INVALID_INPUT` (the field in `details.issues`, e.g. `emails.resetPerDayApp`) · `403` (`admin_only`, `origin_mismatch`) · `409 STALE_VERSION` "Settings were changed by someone else. Reload and try again." (`details.expectedVersion`, `details.currentVersion`).
+**As built (F35):** body `{ expectedVersion, emails: { resetPerAddressPerDay, resetPerDayApp } }` (strict; both fields required; whole numbers): `resetPerAddressPerDay` **1–10** (reset emails per email address per India day), `resetPerDayApp` **0–100** (reset emails per India day for the whole app; **0 switches reset by email off**; 100 = Resend's free daily limit). The per-IP limit (10 / hour) is fixed. ONE transaction: the conditional write on `version` (expected → +1; the first save inserts version 1) + audit `settings.updated` `{ from: { emails: {…} }, to: { emails: {…} } }` (only the changed fields; the admin as actor). Nothing changed → `200` with the same version, no audit. **No cache:** A7 reads the document on every request (it is rare and rate limited), so a save applies to the next request (ARCHITECTURE §8.16 planned a 60 s cache; F36 may add it for hotter reads). Success `200` → the same shape as I11. Errors: `400 INVALID_INPUT` (the field in `details.issues`, e.g. `emails.resetPerDayApp`) · `403` (`admin_only`, `origin_mismatch`) · `409 STALE_VERSION` "Settings were changed by someone else. Reload and try again." (`details.expectedVersion`, `details.currentVersion`).
 F36 extends the body with its sections: the full planned `Settings` object without `version`/`updatedAt`/`updatedBy`, plus `expectedVersion`. Planned ranges: `videosPerUserPerDay` 0–50, `projectsPerUserPerDay` 0–100, `planRequestsPerProject` 1–200, `voiceCharactersPerUserPerMonth` 0–1,000,000, ceilings ≥ 0, `models.planner` matches `^gemini-[a-z0-9.-]+$`, `models.speech` matches `^eleven_[a-z0-9_]+$`, `enabledPresets` ⊆ `VoicePreset` and not empty, `maintenance.message` ≤ 300.
 ```json
-{ "expectedVersion": 2, "emails": { "resetPerAddressPer24h": 5, "resetPerDayApp": 20 } }
+{ "expectedVersion": 2, "emails": { "resetPerAddressPerDay": 5, "resetPerDayApp": 20 } }
 ```
 ```json
 { "error": { "code": "STALE_VERSION", "message": "Settings were changed by someone else. Reload and try again.", "details": { "expectedVersion": 3, "currentVersion": 4 }, "requestId": "req_01JCXM6R5S6T" } }

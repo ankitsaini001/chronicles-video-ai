@@ -312,7 +312,7 @@ paths:
         A7 (F35; answered by our route handler, never by Better Auth). ALWAYS answers 200 { status: true } for a valid
         email, whether or not it has an account; the lookup and the email (Resend) happen after the answer. Only active
         or suspended accounts get an email; once sent, the user's older links are deleted. Limits - 10 / hour per IP,
-        per email the admin's setting (default 3) in a fixed 24-hour window (hashed key, unknown emails too), and the
+        per email the admin's setting (default 3) per India day (hashed key, unknown emails too), and the
         admin's daily limit of sent reset emails per IST day for the whole app (default 50; 429
         RESET_EMAIL_DAILY_LIMIT). 503 EMAIL_NOT_CONFIGURED while reset by email isn't switched on (no Resend key),
         503 EMAIL_RESET_OFF when an admin set the daily limit to 0. Origin check.
@@ -2835,7 +2835,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
-              example: { version: 2, emails: { resetPerAddressPer24h: 3, resetPerDayApp: 50 }, updatedAt: '2026-12-02T10:00:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
+              example: { version: 2, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 }, updatedAt: '2026-12-02T10:00:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
@@ -2861,7 +2861,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateSettingsRequest'
-            example: { expectedVersion: 2, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 } }
+            example: { expectedVersion: 2, emails: { resetPerAddressPerDay: 5, resetPerDayApp: 20 } }
       responses:
         '200':
           description: Updated settings (version + 1; unchanged values - the same version, no audit).
@@ -2869,7 +2869,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
-              example: { version: 3, emails: { resetPerAddressPer24h: 5, resetPerDayApp: 20 }, updatedAt: '2026-12-02T10:05:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
+              example: { version: 3, emails: { resetPerAddressPerDay: 5, resetPerDayApp: 20 }, updatedAt: '2026-12-02T10:05:00.000Z', updatedBy: 67330a009f1e4b2a7c0d0001, resetEmailsToday: { sent: 4, resetsAt: '2026-12-02T18:30:00.000Z' } }
         '400':
           $ref: '#/components/responses/InvalidInput'
         '401':
@@ -4482,7 +4482,7 @@ components:
               type: [number, 'null']
     SettingsBody:
       type: object
-      description: Top-level additionalProperties is not closed because Settings/UpdateSettingsRequest extend it with allOf; the server rejects unknown keys.
+      description: PLANNED for F36 (not built yet; F35 built only the emails section - Settings / UpdateSettingsRequest). The F36 sections of the settings; F36 will add them to Settings and UpdateSettingsRequest. The server rejects unknown keys.
       required: [maintenance, limits, ceilings, models, voices]
       properties:
         maintenance:
@@ -4558,13 +4558,13 @@ components:
     EmailSettings:
       type: object
       additionalProperties: false
-      required: [resetPerAddressPer24h, resetPerDayApp]
+      required: [resetPerAddressPerDay, resetPerDayApp]
       properties:
-        resetPerAddressPer24h:
+        resetPerAddressPerDay:
           type: integer
           minimum: 1
           maximum: 10
-          description: A7 reset emails per email address (known or not) in a fixed 24-hour window. Default 3.
+          description: A7 reset emails per email address (known or not) per India day (midnight to midnight IST). Default 3.
         resetPerDayApp:
           type: integer
           minimum: 0
@@ -6103,7 +6103,7 @@ components:
       summary: Failed plan job (admin view)
       value: { id: 67330d5f9f1e4b2a7c0d3c01, projectId: 67330d5e9f1e4b2a7c0d2a10, type: plan, state: failed, attempt: 1, stages: [], progress: { stage: plan, percent: 0, message: Our AI is very busy right now. }, error: { code: PROVIDER_BUSY, message: Gemini returned 503 three times, retryable: true }, needsInput: null, result: null, cancelRequestedAt: null, createdAt: '2026-11-12T05:00:00.000Z', updatedAt: '2026-11-12T05:03:05.000Z', startedAt: '2026-11-12T05:00:01.000Z', finishedAt: '2026-11-12T05:03:05.000Z', pollAfterMs: null, ownerId: 67330c1a9f1e4b2a7c0d1e01, ownerEmail: ananya.iyer@example.in, inngestRunId: 01JCXJZ8Y6V5T4S3R2Q1P0N9M8, idempotencyKey: 'plan:67330d5e9f1e4b2a7c0d2a10:sha256:3c4d' }
     SettingsV3:
-      summary: Global settings
+      summary: PLANNED for F36 - the full global settings (F35 built only the emails section)
       value:
         version: 3
         maintenance: { active: false, message: null }
