@@ -1,10 +1,13 @@
-import { costSummary, getDb, listAdminUsers, listAllowlist, readDbConfig } from "@bytereel/db";
+import { costSummary, EMAIL_SETTINGS_RANGES, getDb, listAdminUsers, listAllowlist, readDbConfig } from "@bytereel/db";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { CostsPanel } from "@/components/admin/CostsPanel";
 import { InviteList } from "@/components/admin/InviteList";
+import { SettingsPanel } from "@/components/admin/SettingsPanel";
 import { UsersPanel } from "@/components/admin/UsersPanel";
 import { cn } from "@/components/ui";
+import { loadAdminSettings } from "@/lib/admin/settings";
 import { getSessionUserOrNull, isStaff, requireStaffOrNotFound } from "@/lib/auth/session";
 
 // /admin (F34; Stitch "Admin — Invite list" and "Admin — Users", docs/design/stitch/admin-*.html, with the
@@ -13,6 +16,9 @@ import { getSessionUserOrNull, isStaff, requireStaffOrNotFound } from "@/lib/aut
 // Suspend / Reactivate / Restore), API costs (I13–I15, read only). Staff only (managers and admins; the
 // heading stays "Admin" for both): anyone else gets the normal "Page not found". The first page of each tab
 // is read on the server; the rest goes through /api/v1/admin.
+// F35 (founder 2026-12-02): a fourth tab, Settings (?tab=settings, I11/I12), ADMINS ONLY: managers don't see
+// it, and a manager opening ?tab=settings is sent to the first tab. For now only "Password reset emails";
+// F36 adds the rest of the global settings there.
 
 /** The "Admin" title only for staff: everyone else's 404 page must not name the page (founder decision 2). */
 export async function generateMetadata(): Promise<Metadata> {
@@ -21,9 +27,10 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 const TABS = [
-  { key: "invites", label: "Invite list" },
-  { key: "users", label: "Users" },
-  { key: "costs", label: "API costs" },
+  { key: "invites", label: "Invite list", adminOnly: false },
+  { key: "users", label: "Users", adminOnly: false },
+  { key: "costs", label: "API costs", adminOnly: false },
+  { key: "settings", label: "Settings", adminOnly: true },
 ] as const;
 type Tab = (typeof TABS)[number]["key"];
 
@@ -31,7 +38,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   // The layout checks too, but layouts don't re-run on every navigation.
   const user = await requireStaffOrNotFound();
   const raw = (await searchParams).tab;
-  const tab: Tab = TABS.find((t) => t.key === raw)?.key ?? "invites";
+  const tabs = TABS.filter((t) => !t.adminOnly || user.role === "admin");
+  if (raw === "settings" && user.role !== "admin") redirect("/admin?tab=invites");
+  const tab: Tab = tabs.find((t) => t.key === raw)?.key ?? "invites";
   const settings = readDbConfig(process.env);
   if (!settings.ok) throw new Error(settings.problems.join(" "));
   const db = getDb(settings.config);
@@ -47,7 +56,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           <h1 className="font-display text-3xl font-extrabold tracking-tight text-text md:text-4xl">Admin</h1>
         </div>
         <nav aria-label="Admin sections" className="flex flex-wrap items-center gap-2.5">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <Link
               key={t.key}
               href={`/admin?tab=${t.key}`}
@@ -66,6 +75,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       {tab === "invites" && <InviteList key="invites" initial={await listAllowlist(db, {})} />}
       {tab === "users" && <UsersPanel key="users" initial={await listAdminUsers(db, {})} selfId={user.id} viewerRole={user.role} />}
       {tab === "costs" && <CostsPanel key="costs" initial={await costSummary(db, "month")} />}
+      {tab === "settings" && <SettingsPanel key="settings" initial={await loadAdminSettings(db)} ranges={EMAIL_SETTINGS_RANGES} />}
     </div>
   );
 }

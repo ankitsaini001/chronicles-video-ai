@@ -10,18 +10,22 @@ import { EnvelopeIcon, WarningIcon, WithContactLink } from "./ResetBits";
 // Forgot password (F35; Stitch "ByteReel — Reset password", the Log in card). A7 POST
 // /api/auth/request-password-reset { email }. The server answers the same for every email, so this page always
 // says "If an account exists for <email>, we've sent a link." and never tells whether the account exists.
-// Other states on the same card: reset by email not switched on (503 EMAIL_NOT_CONFIGURED, also known when the
-// page loads), the app-wide daily limit (429 RESET_EMAIL_DAILY_LIMIT) and too many tries (429).
+// Other states on the same card: reset by email not switched on (503 EMAIL_NOT_CONFIGURED: no Resend key) or
+// switched off by an admin (503 EMAIL_RESET_OFF: Admin → Settings, daily limit 0), both also known when the page
+// loads; the app-wide daily limit (429 RESET_EMAIL_DAILY_LIMIT) and too many tries (429, the server's words).
 
-type State = { kind: "form" } | { kind: "sent"; email: string } | { kind: "off" };
+/** Why reset by email can't be used right now (null = it can). */
+export type ResetEmailOff = "not_configured" | "switched_off" | null;
+
+type State = { kind: "form" } | { kind: "sent"; email: string } | { kind: "off"; reason: "not_configured" | "switched_off" };
 
 /** A light check; the server does the real one. */
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const linkClass = "font-medium text-amber hover:text-gold-cream hover:underline";
 
-export function ForgotPasswordForm({ emailOn }: { emailOn: boolean }) {
-  const [state, setState] = useState<State>(emailOn ? { kind: "form" } : { kind: "off" });
+export function ForgotPasswordForm({ off }: { off: ResetEmailOff }) {
+  const [state, setState] = useState<State>(off ? { kind: "off", reason: off } : { kind: "form" });
   const [email, setEmail] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -73,7 +77,9 @@ export function ForgotPasswordForm({ emailOn }: { emailOn: boolean }) {
     if (status === 200) return setState({ kind: "sent", email: typed });
     switch (code) {
       case "EMAIL_NOT_CONFIGURED":
-        return setState({ kind: "off" });
+        return setState({ kind: "off", reason: "not_configured" });
+      case "EMAIL_RESET_OFF":
+        return setState({ kind: "off", reason: "switched_off" });
       case "INVALID_EMAIL":
         setFieldError(AUTH_MESSAGES.INVALID_EMAIL);
         return focusEmail();
@@ -113,7 +119,7 @@ export function ForgotPasswordForm({ emailOn }: { emailOn: boolean }) {
     return (
       <AuthShell icon={<WarningIcon />} title="Forgot your password?">
         <p ref={messageRef} tabIndex={-1} role="status" data-testid="forgot-off" className="mb-8 rounded-2xl border border-line bg-surface-2 px-4 py-3 text-sm leading-relaxed text-text outline-none">
-          <WithContactLink text={AUTH_MESSAGES.EMAIL_NOT_CONFIGURED} />
+          <WithContactLink text={state.reason === "switched_off" ? AUTH_MESSAGES.EMAIL_RESET_OFF : AUTH_MESSAGES.EMAIL_NOT_CONFIGURED} />
         </p>
         <Button href="/login" fullWidth>
           Back to log in
