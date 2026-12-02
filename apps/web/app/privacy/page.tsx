@@ -3,12 +3,13 @@ import Link from "next/link";
 import { LegalPage, LegalSection } from "@/components/legal/LegalPage";
 import { SITE } from "@/lib/site";
 
-// Privacy Policy (F37 part 1, founder 2026-11-25; updated for F33 Settings, founder 2026-11-29).
+// Privacy Policy (F37 part 1, founder 2026-11-25; updated for F33 Settings, founder 2026-11-29; F35: Resend for
+// password-reset emails, wording OK'd by the founder 2026-12-02).
 // Plain English, honest about the services we use. "#delete-your-data" is the Data Deletion
 // Instructions link for the Meta app settings until the automatic deletion callback (F37 part 2)
 // exists. To be read by someone who knows India's DPDP Act before the public launch.
 
-const UPDATED = "29 November 2026";
+const UPDATED = "2 December 2026";
 const { operator } = SITE;
 const place = `${operator.city}, ${operator.state}, ${operator.country}`;
 
@@ -99,6 +100,10 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>ElevenLabs</strong> (AI voice): the narration text, to record the voice-over.
+          </li>
+          <li>
+            <strong>Resend</strong> (email): your email address and a one-time link to set a new password, only when
+            you ask to reset your password.
           </li>
           <li>
             <strong>Cloudflare R2</strong> (file storage): your narration audio, videos and thumbnails, in a private
