@@ -18,9 +18,12 @@ import {
   reserveResetEmail,
   resetEmailDay,
   resetEmailsSentToday,
+  resetIdentifier,
   resetPasswordWithToken,
+  retireOlderResetLinks,
   type RateLimitResult,
 } from "@bytereel/db";
+import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { describe, expect, it } from "vitest";
 import { CreateResetLinkBodySchema, toAdminProblem } from "../apps/web/lib/admin/api";
@@ -51,6 +54,8 @@ const APP = "http://localhost:3230";
 type Doc = Record<string, any>;
 
 function matchValue(have: unknown, want: unknown): boolean {
+  if (want !== null && typeof want === "object" && "$ne" in want) return !matchValue(have, (want as { $ne: unknown }).$ne);
+  if (want !== null && typeof want === "object" && "$in" in want) return ((want as { $in: unknown[] }).$in).some((x) => matchValue(have, x));
   if (want instanceof ObjectId) return have instanceof ObjectId && have.equals(want);
   if (want instanceof Date) return have instanceof Date && have.getTime() === want.getTime();
   if (want !== null && typeof want === "object") {
@@ -163,7 +168,8 @@ describe("one live link per user", () => {
     const link = await createAdminResetLink(db, { adminId: ADMIN_ID, userId: USER_ID, now });
     const rows = col("verification").docs;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ identifier: `reset-password:${link.token}`, value: USER_ID, via: "admin" });
+    expect(rows[0]).toMatchObject({ identifier: resetIdentifier(link.token), value: USER_ID, via: "admin" });
+    expect(JSON.stringify(rows)).not.toContain(link.token);
     expect(rows[0]!.expiresAt.getTime() - now.getTime()).toBe(3_600_000);
     expect(link.expiresAt.toISOString()).toBe("2026-12-02T11:00:00.000Z");
     const audit = col("auditLogs").docs;
@@ -173,15 +179,45 @@ describe("one live link per user", () => {
     expect(JSON.stringify(audit)).not.toContain(link.token);
   });
 
-  it("a new email link cancels the admin link; another user's link stays", async () => {
+  it("review NICE 3: an email link keeps the older (admin) link until the email is sent; then only the new one; another user's link stays", async () => {
     const { db, col } = fakeDb();
     col("verification").docs.push({ _id: new ObjectId(), identifier: "reset-password:other", value: ADMIN_ID, expiresAt: new Date(Date.now() + 1000) });
-    await createAdminResetLink(db, { adminId: ADMIN_ID, userId: USER_ID });
+    const admin = await createAdminResetLink(db, { adminId: ADMIN_ID, userId: USER_ID });
     const email = await createEmailResetLink(db, { userId: new ObjectId(USER_ID) });
-    const mine = col("verification").docs.filter((d) => d.value === USER_ID);
-    expect(mine).toHaveLength(1);
-    expect(mine[0]).toMatchObject({ via: "email", identifier: `reset-password:${email!.token}` });
+    const mine = () => col("verification").docs.filter((d) => d.value === USER_ID);
+    expect(mine()).toHaveLength(2);
+    expect(await isResetTokenLive(db, admin.token)).toBe(true);
+    await retireOlderResetLinks(db, { userId: new ObjectId(USER_ID), keepRowId: email!.rowId });
+    expect(mine()).toHaveLength(1);
+    expect(mine()[0]).toMatchObject({ via: "email", identifier: resetIdentifier(email!.token) });
+    expect(await isResetTokenLive(db, admin.token)).toBe(false);
+    expect(await isResetTokenLive(db, email!.token)).toBe(true);
     expect(col("verification").docs.filter((d) => d.value === ADMIN_ID)).toHaveLength(1);
+  });
+
+  it("review NICE 7: only the token's SHA-256 is stored (base64url), and lookups hash the incoming token", async () => {
+    const { db, col } = fakeDb();
+    const link = await createAdminResetLink(db, { adminId: ADMIN_ID, userId: USER_ID });
+    const stored = col("verification").docs[0]!.identifier as string;
+    expect(stored).toBe(`reset-password:${createHash("sha256").update(link.token).digest("base64url")}`);
+    expect(stored).not.toContain(link.token);
+    // A row holding the plain token (as Better Auth would write it) never matches.
+    col("verification").docs[0]!.identifier = `reset-password:${link.token}`;
+    expect(await isResetTokenLive(db, link.token)).toBe(false);
+    expect(await resetPasswordWithToken(db, { token: link.token, passwordHash: "h" })).toEqual({ ok: false });
+  });
+
+  it("review NICE 4: the status check is a guarded write on the user (updatedAt set), so it conflicts with B3", async () => {
+    const { db, col, user } = fakeDb();
+    const now = new Date("2026-12-02T10:00:00Z");
+    await createEmailResetLink(db, { userId: new ObjectId(USER_ID), now });
+    expect(user.updatedAt).toEqual(now);
+    const later = new Date("2026-12-02T10:05:00Z");
+    await createAdminResetLink(db, { adminId: ADMIN_ID, userId: USER_ID, now: later });
+    expect(user.updatedAt).toEqual(later);
+    user.status = "deleting";
+    expect(await createEmailResetLink(db, { userId: new ObjectId(USER_ID) })).toBeNull();
+    expect(col("verification").docs).toHaveLength(1);
   });
 
   it("I5 shows only the open link's expiry, never the link; an expired one is not open", async () => {
@@ -550,6 +586,7 @@ function emailDeps(options: { recipient?: boolean; full?: boolean; sendFails?: b
       return { token: "T".repeat(43), expiresAt: new Date(), rowId };
     },
     cancelLink: async () => void calls.push("cancel"),
+    retireOlderLinks: async (_userId, keep) => void calls.push(`retire:${keep.equals(rowId)}`),
     recordSent: async () => void calls.push("audit"),
     send: async (message) => {
       if (options.sendFails) throw new EmailSendError(403, "validation_error");
@@ -562,10 +599,10 @@ function emailDeps(options: { recipient?: boolean; full?: boolean; sendFails?: b
 }
 
 describe("sendPasswordResetEmail (after the answer)", () => {
-  it("a known account: a place, a link, the email with the link, then the audit", async () => {
+  it("a known account: a place, a link, the email with the link, THEN the older links retired (keeping the new one), then the audit", async () => {
     const { deps, calls, sent } = emailDeps();
     expect(await sendPasswordResetEmail("riya@example.com", deps)).toBe("sent");
-    expect(calls).toEqual(["reserve", "create", "audit"]);
+    expect(calls).toEqual(["reserve", "create", "retire:true", "audit"]);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.to).toBe("riya@example.com");
     expect(sent[0]!.text).toContain(`http://localhost:3230/reset-password?token=${"T".repeat(43)}`);
@@ -586,7 +623,7 @@ describe("sendPasswordResetEmail (after the answer)", () => {
     expect(logs.join(" ")).not.toContain("riya");
   });
 
-  it("Resend fails: the link is removed, the place given back, logged without the address or the link", async () => {
+  it("Resend fails (a timeout too): only the NEW link is removed (older links stay), the place given back, logged without the address or the link", async () => {
     const { deps, calls, logs } = emailDeps({ sendFails: true });
     expect(await sendPasswordResetEmail("riya@example.com", deps)).toBe("failed");
     expect(calls).toEqual(["reserve", "create", "cancel", "release"]);
@@ -594,6 +631,14 @@ describe("sendPasswordResetEmail (after the answer)", () => {
     expect(log).toContain("HTTP 403, validation_error");
     expect(log).not.toContain("riya");
     expect(log).not.toContain("TTTT");
+    // A Resend timeout counts as a failed send: same clean-up, the older link stays.
+    const timedOut = emailDeps();
+    timedOut.deps.send = async () => {
+      throw new EmailSendError(null, "timeout");
+    };
+    expect(await sendPasswordResetEmail("riya@example.com", timedOut.deps)).toBe("failed");
+    expect(timedOut.calls).toEqual(["reserve", "create", "cancel", "release"]);
+    expect(timedOut.logs.join(" ")).toContain("no answer, timeout");
   });
 });
 

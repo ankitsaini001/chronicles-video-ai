@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { type ClientSession, type Db, ObjectId } from "mongodb";
 import { AdminActionError, DAY_MS, istDayStart, IST_OFFSET_MS, toObjectId } from "./admin-common";
 import { AUDIT_LOGS_COLLECTION } from "./collections";
@@ -8,18 +8,24 @@ import { RATE_LIMITS_COLLECTION, type RateLimitDocument } from "./rate-limit";
 // F35 password reset (docs/API.md §3.5, A6, A7, I7; DATABASE.md §4.4, §4.6, §4.16).
 //
 // A reset link is one row in Better Auth's `verification` collection:
-//   { identifier: "reset-password:<token>", value: "<user id hex>", expiresAt: now + 1 h, createdAt, updatedAt, via }
-// The token is 32 random bytes (base64url, 43 characters). It is only ever in the row, the email or the
-// admin's one-time answer: never in a log or the audit log. `via` ("email" | "admin") is ours, only for the
-// `user.password_reset` audit entry; `value` stays the user id, as Better Auth itself would write it.
+//   { identifier: "reset-password:<sha256(token), base64url>", value: "<user id hex>", expiresAt: now + 1 h, createdAt, updatedAt, via }
+// The token is 32 random bytes (base64url, 43 characters). Only its SHA-256 is stored (review NICE 7), so a
+// copy of the database can't be used to reset anyone's password. The token itself exists only in the email or
+// the admin's one-time answer: never in a log or the audit log. `via` ("email" | "admin") is ours, only for the
+// `user.password_reset` audit entry; `value` stays the user id, as Better Auth would write it. Better Auth never
+// reads these rows: only its own reset endpoints would, and they are disabled (our route handler serves A6/A7).
 //
-// - One live link per user: creating a link (email or admin) deletes the user's older reset rows in the same
-//   transaction.
-// - Only `active` or `suspended` accounts get a link (a suspended person can set a password but still can't
-//   log in until reactivated). Never `deleting` (B3 also deletes the rows when an account is closed).
+// - One live link per user. The admin's link (I7): one transaction deletes the older rows and inserts the new
+//   one. The email's link (A7, review NICE 3): the new row is inserted first and the older rows are deleted
+//   only AFTER the email was sent (`retireOlderResetLinks`); if sending fails (a timeout too), only the new row
+//   is removed (`cancelResetLink`) and an older link keeps working.
+// - Only `active` or `suspended` accounts get or use a link (a suspended person can set a password but still
+//   can't log in until reactivated). Never `deleting`. The check is a guarded WRITE on the user inside the
+//   transaction (review NICE 4: `status` in active/suspended, `updatedAt` set), so it conflicts with B3's
+//   status write: one of the two waits and retries, and then sees the other's result. B3 also deletes the rows.
 // - A6 `resetPasswordWithToken`: ONE transaction. The row is deleted first (one-time; an expired row is
-//   deleted too), the user must still be `active`/`suspended`, then the password hash is written, EVERY
-//   session of the user is deleted, the login lock is cleared and `user.password_reset { via }` is audited.
+//   deleted too), then the guarded user write (lock cleared), the password hash, EVERY session of the user
+//   deleted, the user's other reset rows deleted, audit `user.password_reset { via }`.
 // - The reset email has an app-wide daily cap (`PASSWORD_RESET.emailsPerDay`, counted per India day, only
 //   for emails really sent): a counter in `rateLimits` (`reset-email-day:app:<YYYY-MM-DD>`).
 
@@ -44,6 +50,7 @@ export type ResetVia = "email" | "admin";
 
 export interface ResetLinkDocument {
   _id: ObjectId;
+  /** `reset-password:` + the token's SHA-256 (base64url). Never the token itself. */
   identifier: string;
   /** The user's id (hex), as Better Auth stores it. */
   value: string;
@@ -58,6 +65,9 @@ type ResetUser = { _id: ObjectId; status?: string; role?: string };
 /** 43 characters of base64url = 32 random bytes. Anything else is never looked up. */
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
+/** The statuses that may get or use a link. */
+const RESETTABLE = ["active", "suspended"] as const;
+
 /** A new reset token: 32 random bytes, base64url (43 characters). */
 export function newResetToken(): string {
   return randomBytes(32).toString("base64url");
@@ -65,6 +75,11 @@ export function newResetToken(): string {
 
 export function isResetTokenShape(token: unknown): token is string {
   return typeof token === "string" && TOKEN_SHAPE.test(token);
+}
+
+/** The stored identifier for a token: `reset-password:` + SHA-256 of the token, base64url. */
+export function resetIdentifier(token: string): string {
+  return `${RESET_IDENTIFIER_PREFIX}${createHash("sha256").update(token, "utf8").digest("base64url")}`;
 }
 
 /** Only these accounts can get a link or use one. */
@@ -89,12 +104,21 @@ async function inTransaction<T>(db: Db, work: (session: ClientSession) => Promis
   return result as T;
 }
 
-/** In a transaction: the user's older reset rows deleted, the new one inserted. */
-async function replaceLink(db: Db, session: ClientSession, userId: ObjectId, via: ResetVia, now: Date): Promise<{ token: string; expiresAt: Date; rowId: ObjectId }> {
+/**
+ * The guarded write that stands for "this account may reset": only matches an `active` or `suspended` user,
+ * and sets `updatedAt`, so it conflicts with any other write on the user (B3's `deleting`, I6, I16) in the
+ * same moment. `extra` adds more fields to the same write (A6: the login lock cleared). True when it matched.
+ */
+async function claimResettableUser(db: Db, session: ClientSession, userId: ObjectId, now: Date, extra: Record<string, unknown> = {}): Promise<boolean> {
+  const write = await db.collection(USER_COLLECTION).updateOne({ _id: userId, status: { $in: [...RESETTABLE] } }, { $set: { ...extra, updatedAt: now } }, { session });
+  return write.matchedCount === 1;
+}
+
+/** Inserts a new reset row (in the given transaction). Returns the token ONCE. */
+async function insertLink(db: Db, session: ClientSession, userId: ObjectId, via: ResetVia, now: Date): Promise<{ token: string; expiresAt: Date; rowId: ObjectId }> {
   const token = newResetToken();
   const expiresAt = new Date(now.getTime() + PASSWORD_RESET.linkSeconds * 1000);
-  const row: ResetLinkDocument = { _id: new ObjectId(), identifier: `${RESET_IDENTIFIER_PREFIX}${token}`, value: userId.toHexString(), expiresAt, createdAt: now, updatedAt: now, via };
-  await links(db).deleteMany({ value: userId.toHexString(), identifier: prefixFilter }, { session });
+  const row: ResetLinkDocument = { _id: new ObjectId(), identifier: resetIdentifier(token), value: userId.toHexString(), expiresAt, createdAt: now, updatedAt: now, via };
   await links(db).insertOne(row, { session });
   return { token, expiresAt, rowId: row._id };
 }
@@ -108,19 +132,24 @@ export async function findResetEmailRecipient(db: Db, email: string): Promise<{ 
 }
 
 /**
- * A7: a new link for the email (older ones deleted), in one transaction that re-checks the status.
- * Null when the account can't get one any more. No audit here: `recordResetEmailSent` runs once it is sent.
+ * A7: a new link for the email, in one transaction with the guarded user write. The older links are NOT
+ * deleted here: `retireOlderResetLinks` does that once the email was sent. Null when the account can't get one
+ * any more (deleting, gone). No audit here: `recordResetEmailSent` runs once it is sent.
  */
 export async function createEmailResetLink(db: Db, input: { userId: ObjectId; now?: Date }): Promise<{ token: string; expiresAt: Date; rowId: ObjectId } | null> {
   const now = input.now ?? new Date();
   return inTransaction(db, async (session) => {
-    const user = await users(db).findOne({ _id: input.userId }, { session, projection: { status: 1 } });
-    if (!user || !canResetPassword(user.status)) return null;
-    return replaceLink(db, session, input.userId, "email", now);
+    if (!(await claimResettableUser(db, session, input.userId, now))) return null;
+    return insertLink(db, session, input.userId, "email", now);
   });
 }
 
-/** The email could not be sent: its link is removed again (nobody has it). */
+/** The email was sent: the user's other reset rows are deleted (only the new link works). */
+export async function retireOlderResetLinks(db: Db, input: { userId: ObjectId; keepRowId: ObjectId }): Promise<void> {
+  await links(db).deleteMany({ value: input.userId.toHexString(), identifier: prefixFilter, _id: { $ne: input.keepRowId } });
+}
+
+/** The email could not be sent (a timeout too): only its new link is removed; an older link keeps working. */
 export async function cancelResetLink(db: Db, rowId: ObjectId): Promise<void> {
   await links(db).deleteOne({ _id: rowId, identifier: prefixFilter });
 }
@@ -177,23 +206,25 @@ export async function releaseResetEmail(db: Db, key: string): Promise<void> {
 
 /**
  * I7 (admins only; the API checks the role). Never your own account (`self`), never a `deleting` one
- * (`deleting`). ONE transaction: the status re-checked, the older links deleted, the new one inserted, audit
- * `user.password_reset_link_created` (the admin as actor; no token). Returns the token ONCE.
+ * (`deleting`). ONE transaction (no email to wait for): the guarded user write, the older links deleted, the
+ * new one inserted, audit `user.password_reset_link_created` (the admin as actor; no token). Returns the
+ * token ONCE.
  */
 export async function createAdminResetLink(db: Db, input: { adminId: string; userId: string; now?: Date }): Promise<{ token: string; expiresAt: Date }> {
   const now = input.now ?? new Date();
   const id = toObjectId(input.userId, RESET_MESSAGES.USER_NOT_FOUND);
   const adminId = toObjectId(input.adminId, RESET_MESSAGES.USER_NOT_FOUND);
   if (id.equals(adminId)) throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.SELF, { reason: "self" });
-  const current = await users(db).findOne({ _id: id }, { projection: { status: 1 } });
-  if (!current) throw new AdminActionError("NOT_FOUND", RESET_MESSAGES.USER_NOT_FOUND);
-  if (current.status === "deleting") throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.DELETING, { reason: "deleting" });
   return inTransaction(db, async (session) => {
-    const user = await users(db).findOne({ _id: id }, { session, projection: { status: 1 } });
-    if (!user) throw new AdminActionError("NOT_FOUND", RESET_MESSAGES.USER_NOT_FOUND);
-    if (user.status === "deleting") throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.DELETING, { reason: "deleting" });
-    if (!canResetPassword(user.status)) throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.CHANGED, { reason: "changed" });
-    const link = await replaceLink(db, session, id, "admin", now);
+    if (!(await claimResettableUser(db, session, id, now))) {
+      // Only to say why: the write matched nothing.
+      const user = await users(db).findOne({ _id: id }, { session, projection: { status: 1 } });
+      if (!user) throw new AdminActionError("NOT_FOUND", RESET_MESSAGES.USER_NOT_FOUND);
+      if (user.status === "deleting") throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.DELETING, { reason: "deleting" });
+      throw new AdminActionError("INVALID_STATE", RESET_MESSAGES.CHANGED, { reason: "changed" });
+    }
+    await links(db).deleteMany({ value: id.toHexString(), identifier: prefixFilter }, { session });
+    const link = await insertLink(db, session, id, "admin", now);
     await db.collection(AUDIT_LOGS_COLLECTION).insertOne({ schemaVersion: 1, actorId: adminId, action: "user.password_reset_link_created", subject: { type: "user", id }, data: {}, at: now }, { session });
     return { token: link.token, expiresAt: link.expiresAt };
   });
@@ -210,7 +241,7 @@ export async function openResetLinkOf(db: Db, userId: ObjectId, now: Date = new 
 /** The reset page on load: does this link still work? (Read only: opening the page never uses it up.) */
 export async function isResetTokenLive(db: Db, token: string, now: Date = new Date()): Promise<boolean> {
   if (!isResetTokenShape(token)) return false;
-  const row = await links(db).findOne({ identifier: `${RESET_IDENTIFIER_PREFIX}${token}` }, { projection: { value: 1, expiresAt: 1 } });
+  const row = await links(db).findOne({ identifier: resetIdentifier(token) }, { projection: { value: 1, expiresAt: 1 } });
   if (!row || !(row.expiresAt instanceof Date) || row.expiresAt.getTime() <= now.getTime() || !/^[0-9a-f]{24}$/.test(row.value)) return false;
   const user = await users(db).findOne({ _id: new ObjectId(row.value) }, { projection: { status: 1 } });
   return Boolean(user && canResetPassword(user.status));
@@ -228,11 +259,11 @@ export async function resetPasswordWithToken(db: Db, input: { token: string; pas
   if (!isResetTokenShape(input.token)) return { ok: false };
   return inTransaction(db, async (session): Promise<ResetPasswordOutcome> => {
     // Deleted first: a second use (or two at the same moment) finds nothing.
-    const row = await links(db).findOneAndDelete({ identifier: `${RESET_IDENTIFIER_PREFIX}${input.token}` }, { session });
+    const row = await links(db).findOneAndDelete({ identifier: resetIdentifier(input.token) }, { session });
     if (!row || !(row.expiresAt instanceof Date) || row.expiresAt.getTime() <= now.getTime() || !/^[0-9a-f]{24}$/.test(row.value)) return { ok: false };
     const userId = new ObjectId(row.value);
-    const user = await users(db).findOne({ _id: userId }, { session, projection: { status: 1 } });
-    if (!user || !canResetPassword(user.status)) return { ok: false };
+    // The guarded user write first (lock cleared): a deleting or missing account changes nothing else.
+    if (!(await claimResettableUser(db, session, userId, now, { failedLoginCount: 0, lockedUntil: null }))) return { ok: false };
 
     const credential = await db.collection("account").updateOne({ userId, providerId: "credential" }, { $set: { password: input.passwordHash, updatedAt: now } }, { session });
     if (credential.matchedCount === 0) {
@@ -240,7 +271,6 @@ export async function resetPasswordWithToken(db: Db, input: { token: string; pas
       await db.collection("account").insertOne({ accountId: userId.toHexString(), providerId: "credential", userId, password: input.passwordHash, createdAt: now, updatedAt: now }, { session });
     }
     await db.collection("session").deleteMany({ userId }, { session });
-    await db.collection(USER_COLLECTION).updateOne({ _id: userId }, { $set: { failedLoginCount: 0, lockedUntil: null, updatedAt: now } }, { session });
     await links(db).deleteMany({ value: row.value, identifier: prefixFilter }, { session });
     const via: ResetVia = row.via === "email" ? "email" : "admin";
     await db.collection(AUDIT_LOGS_COLLECTION).insertOne({ schemaVersion: 1, actorId: userId, action: "user.password_reset", subject: { type: "user", id: userId }, data: { via }, at: now }, { session });

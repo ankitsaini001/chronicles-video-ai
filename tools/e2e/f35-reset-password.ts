@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { addInvite, closeMongoClient, ensureIndexes, getDb, indexesForFeatures, readDbConfig, resetEmailDay } from "@bytereel/db";
+import { addInvite, closeMongoClient, ensureIndexes, getDb, indexesForFeatures, readDbConfig, resetEmailDay, resetIdentifier } from "@bytereel/db";
 import { openBrowser } from "@remotion/renderer";
 import type { ObjectId } from "mongodb";
 import { SITE } from "../../apps/web/lib/site";
@@ -234,7 +234,10 @@ async function main(): Promise<void> {
   );
   const token = mail?.token ?? "";
   const rows = await linksOf(c);
-  check("one verification row for the creator: value = user id, via email, expires in 1 hour", rows.length === 1 && rows[0]?.via === "email" && Math.abs(rows[0]!.expiresAt.getTime() - Date.now() - 3_600_000) < 60_000);
+  check(
+    "one verification row for the creator: value = user id, via email, expires in 1 hour; only the token's SHA-256 is stored (review NICE 7)",
+    rows.length === 1 && rows[0]?.via === "email" && Math.abs(rows[0]!.expiresAt.getTime() - Date.now() - 3_600_000) < 60_000 && rows[0]?.identifier === resetIdentifier(token) && !String(rows[0]?.identifier).includes(token),
+  );
   const sentAudit = await audits({ action: "user.password_reset_email_sent", "subject.id": c.id });
   check("audit user.password_reset_email_sent (no address, no token); the daily counter +1 (the unknown email didn't count)", sentAudit.length === 1 && !JSON.stringify(sentAudit).includes(token) && !JSON.stringify(sentAudit).includes(c.email) && (await dayCounter()) === before + 1);
 

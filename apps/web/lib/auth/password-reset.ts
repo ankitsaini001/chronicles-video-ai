@@ -7,8 +7,9 @@ import type { EmailMessage } from "../email/send";
 // the real functions; the tests pass stand-ins).
 //   1. Only an `active` or `suspended` account gets an email (an unknown email or a `deleting` one: nothing).
 //   2. One of today's places under the app-wide daily cap is taken (none left: nothing is sent).
-//   3. A new link (the older ones deleted), then the email. If sending fails, the link is removed again and
-//      the place given back (the cap counts sent emails only).
+//   3. A new link is saved, then the email is sent. Only once it is sent are the user's OLDER links deleted
+//      (review NICE 3). If sending fails (a Resend timeout too), only the new link is removed and the place
+//      given back (the cap counts sent emails only): an older link, e.g. the admin's, keeps working.
 //   4. Sent: audit `user.password_reset_email_sent` (no address, no token).
 // Logs never contain the email address, the token or the link.
 
@@ -18,6 +19,8 @@ export interface ResetEmailDeps {
   release: (key: string) => Promise<void>;
   createLink: (userId: ObjectId) => Promise<{ token: string; expiresAt: Date; rowId: ObjectId } | null>;
   cancelLink: (rowId: ObjectId) => Promise<void>;
+  /** After a successful send: the user's other reset links are deleted (one live link). */
+  retireOlderLinks: (userId: ObjectId, keepRowId: ObjectId) => Promise<void>;
   recordSent: (userId: ObjectId) => Promise<void>;
   send: (message: EmailMessage) => Promise<void>;
   /** The app's own address (BETTER_AUTH_URL's origin): the link is <appOrigin>/reset-password?token=… */
@@ -56,6 +59,7 @@ export async function sendPasswordResetEmail(email: string, deps: ResetEmailDeps
       deps.logError("Password reset email not sent.", errorSummary(error));
       return "failed";
     }
+    await deps.retireOlderLinks(recipient.id, link.rowId).catch((error: unknown) => deps.logError("Password reset email sent, but the older reset links could not be deleted.", errorSummary(error)));
     await deps.recordSent(recipient.id).catch((error: unknown) => deps.logError("Password reset email sent, but the audit entry could not be saved.", errorSummary(error)));
     return "sent";
   } catch (error) {

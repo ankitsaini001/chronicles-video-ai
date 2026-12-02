@@ -16,6 +16,7 @@ import {
   resetEmailDay,
   resetEmailsSentToday,
   resetPasswordWithToken,
+  retireOlderResetLinks,
 } from "@bytereel/db";
 import { after } from "next/server";
 import { readAuthConfig } from "@/lib/auth/config";
@@ -62,6 +63,7 @@ async function handle(request: Request): Promise<Response> {
             release: (key) => releaseResetEmail(database, key),
             createLink: (userId) => createEmailResetLink(database, { userId }),
             cancelLink: (rowId) => cancelResetLink(database, rowId),
+            retireOlderLinks: (userId, keepRowId) => retireOlderResetLinks(database, { userId, keepRowId }),
             recordSent: (userId) => recordResetEmailSent(database, { userId }),
             send: (message) => sendEmail(config, message),
             appOrigin,
