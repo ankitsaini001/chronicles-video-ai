@@ -156,7 +156,7 @@ One file: `packages/db/src/price-list.ts` (sources and the date checked are in i
 |---|---|
 | 2026-12-02 | Plan approved by the founder ("start"), API costs tab added on request |
 | 2026-12-02 | Built: server (admin check, I1–I6, I13–I15 + price list, make-admin, suspended message; unit 1,438), screens (`/admin` three tabs, panel, Suspend / Restore dialogs, Admin link), e2e `tools/e2e/f34-admin.ts` 74/74 (F33 73/73, F28 43/43, F11 all passed), docs. Status Testing; waiting for code review, the price list OK and the founder's test |
-| 2026-12-02 | Code review of round 1: no MUST items; S1, S3, N2–N6 to fix (S2 and N1 skipped by the founder) |
+| 2026-12-02 | Code review of round 1: no MUST items; S1, S3, N2–N6 to fix; S2 not needed (the real `providerUsage` model names match the price list, checked read-only), N1 (indexes) deferred until real users |
 | 2026-12-02 | Founder OK of the price list ("ok for price list"); numbers in `packages/db/src/price-list.ts` unchanged |
 | 2026-12-02 | Founder approved round 2 ("start"): the Manager role and role changes from the page (decisions 8–9) + the review fixes |
 | 2026-12-02 | Round 2 built: roles.ts, `access: "staff" \| "admin"`, I16 with its audit, I6 only on creator accounts, badges, the Role control and dialog, the review fixes, the dialog focus fix (found by the new browser e2e); unit 1,461, e2e F34 104/104, F33 73/73, F28 43/43, F11 all passed; docs. Status stays Testing; waiting for the code review of round 2 and the founder's test |
