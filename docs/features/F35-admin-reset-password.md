@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | 🧪 Testing |
+| **Status** | ✅ Done (founder approved 2026-12-03) |
 | **Phase** | A6 · Settings, admin and launch |
 | **Depends on** | F34 |
 | **Design** | Stitch "ByteReel — Reset password" (project 12598835654714979579): Forgot password page, the reset email, Set a new password page, the admin Create reset link dialog |
@@ -88,7 +88,7 @@ The bullet in "4. Services that process data for us", after ElevenLabs:
 - [x] Code review passed (code-reviewer agent): no MUST items; SHOULD 2 and NICE 3, 4, 6, 7, 8 fixed
 - [x] Admin → Settings: an admin changes both email limits (audited), the new per-address limit and daily limit apply at once, 0 switches reset by email off, a stale page gets "Settings were changed by someone else", managers get 403 and see no Settings tab
 - [x] The Privacy page shows the Resend bullet
-- [ ] Founder tested it and said OK
+- [x] Founder tested it and said OK (2026-12-03: "F35 is approved", after the browser test the founder asked the QA agent to run)
 
 ## Code review (2026-12-02)
 No MUST items. Fixed:
@@ -140,3 +140,4 @@ No MUST items. Fixed:
 | 2026-12-02 | Founder decisions 5–7 ("ok to both", "start"): the per-email limit is 3 per 24 hours; the Privacy bullet is on /privacy (updated 2 December 2026); Admin → Settings → "Password reset emails" (admins only) with the two editable limits, the start of the global settings (I11/I12, the `settings` document, audit `settings.updated`); 0 per day switches reset by email off. Unit 1,546, e2e F35 75/75, F34 110/110, F33 73/73 (one dropped connection on the first run, clean on the rerun), F09 49/49; `next build` OK. Next: the founder's test |
 | 2026-12-02 | Settings review (no MUST items): S1 per-address limit per India day (setting renamed `resetPerAddressPerDay`), S2 the daily limit re-read when sending (0 never sends), N1 documented, N2 focus, N3 shared transaction helper, N4 docs. Unit 1,549, e2e F35 75/75, F34 110/110, F33 73/73; `next build` OK. Next: the founder's test |
 | 2026-12-03 | Browser test by the QA agent (private server, `bytereel_test`, incognito): all part A steps passed, no F35 bugs. Founder asked to fix two small findings: the tab title on the invalid card (now from the page's metadata on load, "Reset link not valid"; the form updates it after a submit) and the Create reset link dialog now opens with focus on Cancel (Enter creates nothing). Unit 1,549, e2e F35 76/76. Next: the founder's OK |
+| 2026-12-03 | Founder approved F35 ("F35 is approved"). Status ✅ Done |
