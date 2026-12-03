@@ -657,12 +657,12 @@ function UserDetail({ userId, selfId, viewerRole, onChanged }: { userId: string;
             </ul>
             <DialogProblem text={dialogProblem} testId="reset-problem" />
             <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-              <button type="button" onClick={closeDialog} disabled={busy} className={cancelButton}>
+              {/* Focus starts on Cancel (QA 2026-12-03): Enter right after opening must not create a link. */}
+              <button type="button" onClick={closeDialog} disabled={busy} className={cancelButton} data-autofocus data-testid="reset-cancel">
                 Cancel
               </button>
               <button
                 type="button"
-                data-autofocus
                 onClick={() => void createResetLink()}
                 disabled={busy}
                 data-testid="reset-confirm"

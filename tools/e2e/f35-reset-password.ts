@@ -551,6 +551,10 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await p.goto({ url: `${base}/reset-password?token=${uiToken}`, timeout: 30_000 });
     const invalidText = await until(`document.querySelector('[data-testid="reset-invalid"]')?.textContent`);
     check("UI: the used link again → amber warning card 'This reset link is invalid or has expired.' + Send a new link (→ /forgot-password)", typeof invalidText === "string" && invalidText.includes("This reset link is invalid or has expired.") && (await js(`[...document.querySelectorAll("a")].some((a) => a.textContent.includes("Send a new link") && a.getAttribute("href") === "/forgot-password")`)) === true);
+    await until(`document.title.startsWith("Reset link not valid") ? document.title : null`);
+    await sleep(1500); // the title must stay (the page's metadata must not put "Set a new password" back)
+    const invalidTitle = String(await js(`document.title`));
+    check("UI: the browser tab says 'Reset link not valid' on the invalid card and keeps it (QA 2026-12-03)", invalidTitle.startsWith("Reset link not valid"), invalidTitle);
 
     // Admin: Create reset link.
     const freshAdmin = await logIn(admin.email, admin.password);
@@ -571,14 +575,14 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     check("UI (admin): your own row: 'Create reset link' is disabled with 'use Settings → Change password'", ownOpen && (await js(`document.querySelector('[data-testid="reset-open"]')?.disabled === true && document.querySelector('[data-testid="user-reset"]').textContent.includes("Settings → Change password")`)) === true);
     const cOpen = await openUser(c.email);
     await js(`(() => { document.querySelector('[data-testid="reset-open"]').click(); return true; })()`);
-    const confirmFocus = await until(`(() => { const d = document.querySelector('[data-testid="reset-dialog"]'); return d?.open && d.matches(":modal") && ${testid} === "reset-confirm"; })()`);
+    const confirmFocus = await until(`(() => { const d = document.querySelector('[data-testid="reset-dialog"]'); return d?.open && d.matches(":modal") && ${testid} === "reset-cancel"; })()`);
     for (let i = 0; i < 4; i++) await press("Tab");
     const trapped = await js(`document.querySelector('[data-testid="reset-dialog"]').contains(document.activeElement)`);
     await press("Escape");
     const back = await until(`!document.querySelector('[data-testid="reset-dialog"]').open && ${testid} === "reset-open"`);
-    check("UI (admin): Create reset link opens a modal confirm dialog (focus on 'Create link'), Tab stays inside, Esc closes it and focus goes back; no link made", cOpen && confirmFocus === true && trapped === true && back === true && (await linksOf(c)).length === 0);
+    check("UI (admin): Create reset link opens a modal confirm dialog (focus on 'Cancel', so Enter creates nothing), Tab stays inside, Esc closes it and focus goes back; no link made", cOpen && confirmFocus === true && trapped === true && back === true && (await linksOf(c)).length === 0);
     await js(`(() => { document.querySelector('[data-testid="reset-open"]').click(); return true; })()`);
-    await until(`${testid} === "reset-confirm"`);
+    await until(`${testid} === "reset-cancel"`);
     await js(`(() => { document.querySelector('[data-testid="reset-confirm"]').click(); return true; })()`);
     const shownUrl = await until(`${testid} === "reset-copy" ? document.querySelector('[data-testid="reset-link"]')?.value : null`);
     const shownToken = LINK.exec(String(shownUrl ?? ""))?.[1] ?? "";

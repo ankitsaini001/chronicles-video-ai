@@ -19,6 +19,8 @@ type Errors = { next?: string | undefined; confirm?: string | undefined };
 
 const linkClass = "font-medium text-amber hover:text-gold-cream hover:underline";
 
+const STATE_TITLES: Record<State, string> = { form: "Set a new password", invalid: "Reset link not valid", done: "Password updated" };
+
 export function ResetPasswordForm({ token }: { token: string | null }) {
   const [state, setState] = useState<State>(token ? "form" : "invalid");
   const [next, setNext] = useState("");
@@ -37,6 +39,13 @@ export function ResetPasswordForm({ token }: { token: string | null }) {
       return;
     }
     if (state !== "form") messageRef.current?.focus();
+  }, [state]);
+
+  // The browser tab names the card that is shown (QA 2026-12-03). The page's metadata sets it for the first card;
+  // this only follows a change after a submit (done, or the link stopped working meanwhile).
+  const initialState = useRef(state);
+  useEffect(() => {
+    if (state !== initialState.current) document.title = `${STATE_TITLES[state]} · ${SITE.name}`;
   }, [state]);
 
   function showErrors(found: Errors) {
