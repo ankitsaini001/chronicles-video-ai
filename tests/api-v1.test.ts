@@ -1,4 +1,4 @@
-import type { RateLimitResult, RateLimitRule } from "@bytereel/db";
+import { LIMIT_SETTINGS_DEFAULTS, MAINTENANCE_DEFAULTS, type RateLimitResult, type RateLimitRule } from "@bytereel/db";
 import { describe, expect, it, vi } from "vitest";
 import { getMe, getUsage } from "../apps/web/lib/account/me";
 import { handleApiRequest, newRequestId, requestIdFor, type ApiDeps, type ApiEndpoint } from "../apps/web/lib/api/v1";
@@ -145,9 +145,11 @@ describe("B1 getMe", () => {
   const none = async () => 0;
   const noInstagram = async () => null;
   const noUnread = async () => 0;
+  // F36: the limits and maintenance mode come from the settings document; never saved = the defaults.
+  const defaults = async () => ({ limits: LIMIT_SETTINGS_DEFAULTS, maintenance: MAINTENANCE_DEFAULTS });
 
   it("matches the API.md Me shape with zero usage and documented limits", async () => {
-    expect(await getMe(user, now, none, noInstagram, noUnread)).toEqual({
+    expect(await getMe(user, now, none, noInstagram, noUnread, defaults)).toEqual({
       id: user.id,
       name: "Ananya Iyer",
       email: "ananya.iyer@example.in",
@@ -169,15 +171,15 @@ describe("B1 getMe", () => {
 
   it("never carries login-protection fields, even if the input object had them", async () => {
     const leaky = { ...user, failedLoginCount: 4, lockedUntil: new Date(), lastLoginAt: new Date(), status: "active" } as SessionUser;
-    const me = await getMe(leaky, now, none, noInstagram, noUnread);
+    const me = await getMe(leaky, now, none, noInstagram, noUnread, defaults);
     const json = JSON.stringify(me);
     for (const field of ["failedLoginCount", "lockedUntil", "lastLoginAt"]) expect(json).not.toContain(field);
     expect(Object.keys(me)).not.toContain("status");
   });
 
   it("the shell pill and B1 use the same numbers", async () => {
-    const me = await getMe(user, now, none, noInstagram, noUnread);
-    expect((await getUsage(user, now, none)).videosToday).toEqual(me.usage.videosToday);
+    const me = await getMe(user, now, none, noInstagram, noUnread, defaults);
+    expect((await getUsage(user, now, none, defaults)).videosToday).toEqual(me.usage.videosToday);
   });
 
   it("projects today is the real count for this user and today in their timezone (F12)", async () => {
@@ -185,26 +187,42 @@ describe("B1 getMe", () => {
     const me = await getMe(user, now, async (u, at, kind) => {
       seen.push({ id: u.id, timezone: u.timezone, now: at, kind });
       return kind === "projects" ? 2 : 0;
-    }, noInstagram, noUnread);
+    }, noInstagram, noUnread, defaults);
     expect(me.usage.projectsToday).toEqual({ used: 2, limit: 5, resetsAt: "2026-11-13T18:30:00.000Z" });
     expect(seen).toContainEqual({ id: user.id, timezone: "Asia/Kolkata", now, kind: "projects" });
   });
 
   it("videos today and voice characters this month are the real counts (F23: the header pill no longer stays at 0)", async () => {
     const counts: Record<string, number> = { videos: 1, projects: 2, voiceChars: 965 };
-    const me = await getMe(user, now, async (_u, _at, kind) => counts[kind] ?? 0, noInstagram, noUnread);
+    const me = await getMe(user, now, async (_u, _at, kind) => counts[kind] ?? 0, noInstagram, noUnread, defaults);
     expect(me.usage.videosToday).toEqual({ used: 1, limit: 3, resetsAt: "2026-11-13T18:30:00.000Z" });
     expect(me.usage.voiceCharactersThisMonth).toEqual({ used: 965, limit: 3000, resetsAt: "2026-11-30T18:30:00.000Z" });
   });
 
   it("F32: unreadNotifications is this user's unread count; a token past its end reads expired", async () => {
     const asked: string[] = [];
-    const me = await getMe(user, now, none, noInstagram, async (id) => (asked.push(id), 3));
+    const me = await getMe(user, now, none, noInstagram, async (id) => (asked.push(id), 3), defaults);
     expect(me.unreadNotifications).toBe(3);
     expect(asked).toEqual([user.id]);
-    const ended = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() - 1) }), noUnread);
+    const ended = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() - 1) }), noUnread, defaults);
     expect(ended.instagram).toEqual({ status: "expired", username: "e2e_tester" });
-    const fine = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() + 1000) }), noUnread);
+    const fine = await getMe(user, now, none, async () => ({ status: "active", username: "e2e_tester", tokenExpiresAt: new Date(now.getTime() + 1000) }), noUnread, defaults);
     expect(fine.instagram).toEqual({ status: "active", username: "e2e_tester" });
+  });
+
+  it("F36: the limits are the saved settings (a change applies to the next request)", async () => {
+    const saved = async () => ({ limits: { ...LIMIT_SETTINGS_DEFAULTS, videosPerUserPerDay: 7, projectsPerUserPerDay: 0, voiceCharactersPerUserPerMonth: 12000 }, maintenance: MAINTENANCE_DEFAULTS });
+    const me = await getMe(user, now, none, noInstagram, noUnread, saved);
+    expect(me.usage.videosToday.limit).toBe(7);
+    expect(me.usage.projectsToday.limit).toBe(0);
+    expect(me.usage.voiceCharactersThisMonth.limit).toBe(12000);
+    expect((await getUsage(user, now, none, { limits: (await saved()).limits })).videosToday.limit).toBe(7);
+  });
+
+  it("F36: maintenance carries the admin's message only while it is on", async () => {
+    const on = await getMe(user, now, none, noInstagram, noUnread, async () => ({ limits: LIMIT_SETTINGS_DEFAULTS, maintenance: { active: true, message: "Back in 30 minutes." } }));
+    expect(on.maintenance).toEqual({ active: true, message: "Back in 30 minutes." });
+    const off = await getMe(user, now, none, noInstagram, noUnread, async () => ({ limits: LIMIT_SETTINGS_DEFAULTS, maintenance: { active: false, message: "Back in 30 minutes." } }));
+    expect(off.maintenance).toEqual({ active: false, message: null });
   });
 });

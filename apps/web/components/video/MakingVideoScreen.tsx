@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { apiSend, newIdempotencyKey } from "@/components/storyboard/client";
 import { Button, cn } from "@/components/ui";
+import { pausedText } from "@/lib/paused-messages";
 import { captionSteps, videoSteps, waitingText, type VideoStepStatus } from "@/lib/video/steps";
 
 // ③ Video while it is made (F23; Stitch "ByteReel — Step 3 Making video"): a phone frame on the left,
@@ -128,7 +129,8 @@ export function MakingVideoScreen(props: MakingVideoScreenProps) {
     if (!answer.ok) {
       if (answer.status > 0 && answer.status < 500 && answer.code !== "IDEMPOTENCY_IN_PROGRESS") retryKey.current = null;
       setBusy(null);
-      return setProblem(answer.message);
+      // F36: new work is paused (maintenance mode, the app's daily limit): the storyboard is saved.
+      return setProblem(pausedText(answer, "video") ?? answer.message);
     }
     router.refresh();
   }

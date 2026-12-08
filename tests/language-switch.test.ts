@@ -77,6 +77,8 @@ function fakeDb(docs: { project?: ProjectDocument | null; job?: JobDocument | nu
       {},
       {
         get: (_t, method: string) => async () => {
+          // F36: no settings document = the default limits (a read, not part of what these tests check).
+          if (name === "settings") return null;
           calls.push(`${name}.${method}`);
           if (method !== "findOne") throw new Error(`unexpected ${name}.${method}`);
           return name === "projects" ? (docs.project ?? null) : name === "jobs" ? (docs.job ?? null) : null;
@@ -245,6 +247,8 @@ function recordingDb(docs: { project: ProjectDocument; job: JobDocument }) {
       {
         get: (_t, method: string) => async (filter: Record<string, unknown>, update: Record<string, any>) => {
           if (method === "findOne") {
+            // F36: no settings document = the default limits.
+            if (name === "settings") return null;
             reads.push(name);
             return name === "projects" ? docs.project : name === "jobs" ? docs.job : null;
           }

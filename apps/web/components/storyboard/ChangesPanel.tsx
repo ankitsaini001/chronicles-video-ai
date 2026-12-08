@@ -5,6 +5,7 @@ import type { JobResource, RevisionResource } from "@bytereel/db";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/components/ui";
+import { pausedText } from "@/lib/paused-messages";
 import { afterChange, changeEndedMessage, changePlaceholder, revisionBody, runningNote, wholeLabel, type ChangeStage, type EndedChange } from "@/lib/storyboard/changes";
 import { sceneNumber } from "@/lib/storyboard/view";
 import { apiSend, CLIENT_MESSAGES, newIdempotencyKey } from "./client";
@@ -132,7 +133,8 @@ export function ChangesPanel(props: ChangesPanelProps) {
       // Same key again only when the answer was lost (offline / server error / still running).
       if (answer.status >= 400 && answer.status < 500 && answer.code !== "IDEMPOTENCY_IN_PROGRESS") sendKey.current = null;
       setBusy(false);
-      return setError(answer.code === "STALE_VERSION" ? CLIENT_MESSAGES.STALE : answer.message);
+      // F36: new work is paused (maintenance mode, the app's daily limit).
+      return setError(answer.code === "STALE_VERSION" ? CLIENT_MESSAGES.STALE : (pausedText(answer, "change") ?? answer.message));
     }
     announce("Working on your change.");
     router.refresh();
@@ -147,7 +149,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
     if (!answer.ok) {
       if (answer.status >= 400 && answer.status < 500 && answer.code !== "IDEMPOTENCY_IN_PROGRESS") retryKey.current = null;
       setBusy(false);
-      return setError(answer.message);
+      return setError(pausedText(answer, "change") ?? answer.message);
     }
     announce("Trying your change again.");
     router.refresh();

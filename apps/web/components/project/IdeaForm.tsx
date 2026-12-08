@@ -7,6 +7,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Button, ChoiceChips, cn, type ChoiceOption } from "@/components/ui";
 import type { Usage } from "@/lib/account/me";
 import type { Language, VoiceGender } from "@/lib/auth/session";
+import { pausedText } from "@/lib/paused-messages";
 import { createProjectPayload, pickedLanguageHint, type PickedChoice } from "@/lib/project/idea-payload";
 import { BrainstormPanel, type PickedIdea } from "./BrainstormPanel";
 import { useVoicePreview } from "./useVoicePreview";
@@ -67,7 +68,7 @@ type IdeaFormProps = {
   samplePresets: readonly VoicePresetId[];
 };
 
-type ApiErrorBody = { error?: { code?: string; message?: string; details?: { issues?: { path?: string; message?: string }[]; resetsAt?: string } } };
+type ApiErrorBody = { error?: { code?: string; message?: string; details?: { issues?: { path?: string; message?: string }[]; resetsAt?: string; ceiling?: string } } };
 
 /** 32 random hex characters. Works on plain http too (crypto.randomUUID needs https or localhost). */
 function newIdempotencyKey(): string {
@@ -140,6 +141,9 @@ export function IdeaForm({ defaultLanguage, defaultVoiceGender, projectsToday, t
     const message = json.error?.message ?? MESSAGES.INTERNAL;
     // A clear answer: the next click is a new request (5xx and "still working" keep the key).
     if (response.status < 500 && code !== "IDEMPOTENCY_IN_PROGRESS") pendingKey.current = null;
+    // F36: new work is paused (maintenance mode, the app's daily limit): say so and when to come back.
+    const paused = pausedText({ code, message, details: json.error?.details ?? null }, "idea");
+    if (paused) return setFormError(paused);
 
     switch (code) {
       case "UNAUTHENTICATED":

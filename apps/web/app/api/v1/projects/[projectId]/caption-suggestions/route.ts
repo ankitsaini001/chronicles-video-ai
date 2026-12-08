@@ -9,6 +9,7 @@ import {
   toCaptionDraftResource,
 } from "@bytereel/db";
 import { ObjectId } from "mongodb";
+import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { runCaptionSuggestion } from "@/lib/post-caption/handler";
 import { postCaptionProviderFromEnv } from "@/lib/post-caption/provider";
@@ -38,6 +39,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
         { body, requestId },
         {
           load: () => loadCaptionTarget(db, user.id, projectId),
+          checkPause: () => assertAiWorkAllowed(db),
           provider: () => postCaptionProviderFromEnv(process.env),
           countRequest: async (renderId, onlyIfEmpty) => {
             const counted = await countCaptionRequest(db, { ownerId: user.id, projectId: projectObjectId(), renderId: new ObjectId(renderId), onlyIfEmpty });

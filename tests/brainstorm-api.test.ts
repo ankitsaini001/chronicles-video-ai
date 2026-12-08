@@ -10,7 +10,7 @@ import {
 } from "@bytereel/db";
 import type { PlannerProvider, PlannerRequest, PlannerResponse } from "@bytereel/pipeline/brainstorm";
 import { describe, expect, it, vi } from "vitest";
-import { handleApiRequest, type ApiDeps } from "../apps/web/lib/api/v1";
+import { ApiProblem, handleApiRequest, type ApiDeps } from "../apps/web/lib/api/v1";
 import type { SessionUser } from "../apps/web/lib/auth/session";
 import { runBrainstorm, type BrainstormDeps, type UsageFinish } from "../apps/web/lib/brainstorm/handler";
 import { brainstormProviderFromEnv, FAKE_GEMINI_ENV, fakeGeminiProblem } from "../apps/web/lib/brainstorm/provider";
@@ -262,5 +262,30 @@ describe("Gemini setup and the test-only fake switch", () => {
     expect(brainstormProviderFromEnv({ GEMINI_API_KEY: "k", GEMINI_BRAINSTORM_MODEL: "gemini-3.1-flash-lite-preview-06" }).ok).toBe(true);
     const f = brainstormProviderFromEnv(localTest);
     expect(f.ok && f.fake && f.provider.model).toBe("fake-gemini-e2e");
+  });
+});
+
+describe("F36: C7 while new AI work is paused", () => {
+  const paused = () => async () => {
+    throw new ApiProblem(503, "SPEND_CEILING", "Video generation is paused for today", { ceiling: "gemini_requests_day", resetsAt: "2026-12-07T18:30:00.000Z" });
+  };
+
+  it("503 SPEND_CEILING before the set-up check, the daily count and Gemini", async () => {
+    const t = setup();
+    t.brainstormDeps.checkPause = paused();
+    const r = await t.call({ subject: "Indian monsoon", language: "en" });
+    expect(r.status).toBe(503);
+    expect((await r.json()).error).toMatchObject({ code: "SPEND_CEILING", message: "Video generation is paused for today", details: { ceiling: "gemini_requests_day" } });
+    expect(t.brainstormDeps.provider).not.toHaveBeenCalled();
+    expect(t.brainstormDeps.countToday).not.toHaveBeenCalled();
+    expect(t.gemini.generate).not.toHaveBeenCalled();
+  });
+
+  it("a switched-off language is still answered first (422)", async () => {
+    const t = setup();
+    t.brainstormDeps.checkPause = vi.fn(paused());
+    const r = await t.call({ subject: "Indian monsoon", language: "hi" });
+    expect(r.status).toBe(422);
+    expect(t.brainstormDeps.checkPause).not.toHaveBeenCalled();
   });
 });

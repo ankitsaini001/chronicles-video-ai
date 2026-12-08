@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { type ClientSession, type Db, ObjectId } from "mongodb";
+import { readAppLimits } from "./app-limits";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { isLanguageEnabled, languageUnavailableMessage } from "./languages";
-import { getJob, JOBS_COLLECTION, retryEventId, type JobDocument, type JobNeedsInput, type JobStage } from "./jobs";
+import { getJob, JOBS_COLLECTION, retryEventId, type RetryHook, type JobDocument, type JobNeedsInput, type JobStage } from "./jobs";
 import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import { PLAN_VERSIONS_COLLECTION, type PlanVersionDocument, type StoredPlan } from "./plan-versions";
 import { assertLanguageEnabled, ProjectActionError, PROJECTS_COLLECTION, type ProjectDocument } from "./projects";
@@ -12,6 +13,8 @@ import { APPROVABLE_STATES, findOrCreateApproval, STORYBOARD_APPROVALS_COLLECTIO
 import { videosPerDayMessage, voiceCeilingMessage, voiceQuotaMessage, voiceQuotaShortMessage } from "./limit-messages";
 import { addUsageWithinLimit, APP_USAGE_OWNER_ID, APP_USAGE_TIMEZONE, readUsageCount, usageCounterPeriod, wouldExceed } from "./usage-counters";
 import { APP_VOICE_CHARACTERS_PER_MONTH, DEFAULT_TIMEZONE, USAGE_LIMITS } from "./usage";
+// F36: every limit below is read from Admin → Settings (readAppLimits; USAGE_LIMITS and
+// APP_VOICE_CHARACTERS_PER_MONTH are only the defaults), once per check, so a save applies to the next request.
 
 // The `generate` job: making the video (F23; docs/API.md D8, E2, E3, §8; DATABASE.md §4.9, §7.2).
 // - D8 "Approve & generate video" (approveAndGenerate): approval #1 + the queued job in ONE
@@ -204,10 +207,10 @@ export function voiceLimitProblem(input: { needed: number; userUsed: number; app
  * characters, but you have 794 left this month. The limit resets on 1 December." / "Video making is
  * paused for everyone until 1 December (…)". The numbers stay in `details`.
  */
-export function voiceLimitError(which: "user" | "app", input: { used: number; needed: number; timezone: string; now: Date }): ProjectActionError {
+export function voiceLimitError(which: "user" | "app", input: { used: number; needed: number; timezone: string; now: Date; limit?: number }): ProjectActionError {
   if (which === "user") {
     const { resetsAt } = usageCounterPeriod("voiceChars", input.timezone, input.now);
-    const limit = USAGE_LIMITS.voiceCharactersPerMonth;
+    const limit = input.limit ?? USAGE_LIMITS.voiceCharactersPerMonth;
     return new ProjectActionError("QUOTA_EXCEEDED", voiceQuotaMessage({ needed: input.needed, used: input.used, limit, resetsAt, timezone: input.timezone }), {
       quota: "voice_characters_per_month",
       limit,
@@ -287,8 +290,11 @@ export async function voiceRefusal(db: Db, input: VoiceFitInput, session?: Clien
   if (needed.characters === 0) return null;
   const userUsed = await readUsageCount(db, input.ownerId.toHexString(), "voiceChars", input.timezone, input.now, session);
   const appUsed = await readUsageCount(db, APP_USAGE_OWNER_ID, "appVoiceChars", APP_USAGE_TIMEZONE, input.now, session);
-  const problem = voiceLimitProblem({ needed: needed.characters, userUsed, appUsed });
-  return problem ? voiceLimitError(problem, { used: problem === "user" ? userUsed : appUsed, needed: needed.characters, timezone: input.timezone, now: input.now }) : null;
+  const limits = await readAppLimits(db, session);
+  const problem = voiceLimitProblem({ needed: needed.characters, userUsed, appUsed, userLimit: limits.voiceCharactersPerMonth, appLimit: limits.appVoiceCharactersPerMonth });
+  return problem
+    ? voiceLimitError(problem, { used: problem === "user" ? userUsed : appUsed, needed: needed.characters, timezone: input.timezone, now: input.now, limit: limits.voiceCharactersPerMonth })
+    : null;
 }
 
 /** voiceRefusal inside a transaction: throws the refusal. */
@@ -324,9 +330,10 @@ export async function approveLimitCheck(
   const path: ApprovePath = existing ? "requeue" : "new";
   if (path === "new") {
     const used = await readUsageCount(db, input.ownerId.toHexString(), "videos", input.timezone, now);
-    if (wouldExceed(used, 1, USAGE_LIMITS.videosPerDay)) {
+    const { videosPerDay } = await readAppLimits(db);
+    if (wouldExceed(used, 1, videosPerDay)) {
       const { resetsAt } = usageCounterPeriod("videos", input.timezone, now);
-      return { path, refusal: videosPerDayError({ used, limit: USAGE_LIMITS.videosPerDay, resetsAt, timezone: input.timezone }) };
+      return { path, refusal: videosPerDayError({ used, limit: videosPerDay, resetsAt, timezone: input.timezone }) };
     }
   }
   if (!input.scenes) return { path, refusal: null };
@@ -436,7 +443,8 @@ export async function approveAndGenerate(
 
       // Limits, in order: (language: above) → videos/day (new job only) → voice characters.
       if (!existing) {
-        const counted = await addUsageWithinLimit(db, session, { ownerId: input.ownerId, kind: "videos", timezone: input.timezone, limit: USAGE_LIMITS.videosPerDay, now });
+        const { videosPerDay } = await readAppLimits(db, session);
+        const counted = await addUsageWithinLimit(db, session, { ownerId: input.ownerId, kind: "videos", timezone: input.timezone, limit: videosPerDay, now });
         if (!counted.ok) throw videosPerDayError({ used: counted.used, limit: counted.limit, resetsAt: counted.resetsAt, timezone: input.timezone });
       }
       await assertVoiceFits(db, session, { ownerId: project.ownerId, timezone: input.timezone, scenes: input.voice(version.plan), job: existing, now });
@@ -485,7 +493,7 @@ export function canRetryGenerateJob(job: JobDocument): boolean {
  */
 export async function retryGenerateJob(
   db: Db,
-  input: { ownerId: string; jobId: string; timezone: string; voice: VoiceEstimator; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; now?: Date },
+  input: { ownerId: string; jobId: string; timezone: string; voice: VoiceEstimator; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; alsoInTransaction?: RetryHook; now?: Date },
 ): Promise<JobDocument> {
   const now = input.now ?? new Date();
   if (!/^[0-9a-f]{24}$/.test(input.jobId) || !/^[0-9a-f]{24}$/.test(input.ownerId)) throw new ProjectActionError("NOT_FOUND", "We couldn't find this job.");
@@ -522,6 +530,8 @@ export async function retryGenerateJob(
       if (moved.matchedCount !== 1) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
       const updated = await jobs.findOneAndUpdate({ _id: job._id, attempt: job.attempt, state: job.state }, { $set: requeueFields(job, now) }, { session, returnDocument: "after" });
       if (!updated) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
+      // F36 (I9): the admin's retry writes its audit row in the same transaction.
+      await input.alsoInTransaction?.(session, updated);
       if (input.idempotencyLock) {
         const answer = input.respond(updated);
         await finishIdempotencyInTransaction(db, input.idempotencyLock, answer.status, answer.body, session);
@@ -647,8 +657,9 @@ async function limitFailureMessage(db: Db, session: ClientSession, input: { owne
   const { resetsAt } = usageCounterPeriod("voiceChars", timezone, input.now);
   if (input.needed === null) return voiceQuotaShortMessage({ resetsAt, timezone });
   const used = await readUsageCount(db, input.ownerId.toHexString(), "voiceChars", timezone, input.now, session);
-  if (!wouldExceed(used, input.needed, USAGE_LIMITS.voiceCharactersPerMonth)) return voiceQuotaShortMessage({ resetsAt, timezone });
-  return voiceLimitError("user", { used, needed: input.needed, timezone, now: input.now }).message;
+  const limit = (await readAppLimits(db, session)).voiceCharactersPerMonth;
+  if (!wouldExceed(used, input.needed, limit)) return voiceQuotaShortMessage({ resetsAt, timezone });
+  return voiceLimitError("user", { used, needed: input.needed, timezone, now: input.now, limit }).message;
 }
 
 class VoiceLimitReached extends Error {
@@ -686,9 +697,10 @@ async function countVoice(
       }
       const { total, next } = plan(job, voicePeriodOf(input.timezone, input.now));
       if (total > 0) {
-        const user = await addUsageWithinLimit(db, session, { ownerId: job.ownerId.toHexString(), kind: "voiceChars", timezone: input.timezone, limit: USAGE_LIMITS.voiceCharactersPerMonth, amount: total, now: input.now });
+        const limits = await readAppLimits(db, session);
+        const user = await addUsageWithinLimit(db, session, { ownerId: job.ownerId.toHexString(), kind: "voiceChars", timezone: input.timezone, limit: limits.voiceCharactersPerMonth, amount: total, now: input.now });
         if (!user.ok) throw new VoiceLimitReached("quota");
-        const app = await addUsageWithinLimit(db, session, { ownerId: APP_USAGE_OWNER_ID, kind: "appVoiceChars", timezone: APP_USAGE_TIMEZONE, limit: APP_VOICE_CHARACTERS_PER_MONTH, amount: total, now: input.now });
+        const app = await addUsageWithinLimit(db, session, { ownerId: APP_USAGE_OWNER_ID, kind: "appVoiceChars", timezone: APP_USAGE_TIMEZONE, limit: limits.appVoiceCharactersPerMonth, amount: total, now: input.now });
         if (!app.ok) throw new VoiceLimitReached("ceiling");
       }
       await jobs.updateOne({ _id: job._id, attempt: input.attempt, state: "running" }, { $set: { voice: next, updatedAt: input.now } }, { session });

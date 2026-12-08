@@ -661,7 +661,7 @@ describe("the suggestion lease and the conditional save (F29 review)", () => {
 
   it("count: only the owner's video_ready (or, since F30, publish_failed; since F31, scheduled) project with THIS video, under 20; at 20 → quota; else state", async () => {
     const ids = { ownerId: user.id, projectId: PROJECT_ID, renderId: RENDER_ID };
-    expect(await countCaptionRequest(memoryDb([readyProject({ planRequestCount: 20 })]).db, ids)).toEqual({ ok: false, reason: "quota", used: 20 });
+    expect(await countCaptionRequest(memoryDb([readyProject({ planRequestCount: 20 })]).db, ids)).toEqual({ ok: false, reason: "quota", used: 20, limit: 20 });
     expect(await countCaptionRequest(memoryDb([readyProject({ state: "generating" })]).db, ids)).toEqual({ ok: false, reason: "state" });
     expect(await countCaptionRequest(memoryDb([readyProject({ state: "publish_failed" })]).db, ids)).toMatchObject({ ok: true, used: 4 });
     expect(await countCaptionRequest(memoryDb([readyProject({ state: "scheduled" })]).db, ids)).toMatchObject({ ok: true, used: 4 });
@@ -715,5 +715,27 @@ describe("postCaptionProviderFromEnv", () => {
     expect(postCaptionProviderFromEnv({ E2E_FAKE_GEMINI: "1", MONGODB_DB: "bytereel_test", BETTER_AUTH_URL: "http://localhost:3000" })).toMatchObject({ ok: false });
     expect(postCaptionProviderFromEnv({ E2E_FAKE_GEMINI: "1", MONGODB_DB: "bytereel_test", BETTER_AUTH_URL: "http://localhost:3231", VERCEL: "1" })).toMatchObject({ ok: false });
     expect(postCaptionProviderFromEnv({ E2E_FAKE_GEMINI: "1", MONGODB_DB: "bytereel_test", BETTER_AUTH_URL: "http://localhost:3231" })).toMatchObject({ ok: true, fake: true });
+  });
+});
+
+describe("F36: H1 while new AI work is paused", () => {
+  it("503 MAINTENANCE after the request's own checks, before the count and Gemini", async () => {
+    const t = setup();
+    t.deps.checkPause = vi.fn(async () => {
+      throw new ApiProblem(503, "MAINTENANCE", "Maintenance in progress. New AI and video work is paused for now. Please try again later.", { message: null });
+    });
+    const r = await t.call({ renderId: "current" });
+    expect(r.status).toBe(503);
+    expect((await r.json()).error).toMatchObject({ code: "MAINTENANCE" });
+    expect(t.deps.checkPause).toHaveBeenCalledTimes(1);
+    expect(t.deps.countRequest).not.toHaveBeenCalled();
+    expect(t.gemini.generate).not.toHaveBeenCalled();
+  });
+
+  it("a project that isn't found is still 404 (the pause is not even checked)", async () => {
+    const t = setup({ target: null });
+    t.deps.checkPause = vi.fn(async () => undefined);
+    expect((await t.call({ renderId: "current" })).status).toBe(404);
+    expect(t.deps.checkPause).not.toHaveBeenCalled();
   });
 });

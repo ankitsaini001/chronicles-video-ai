@@ -9,6 +9,7 @@ import {
   getOwnedProject,
   latestPostOf,
   markJobEventSent,
+  readAppLimits,
   type JobDocument,
   type PostDocument,
   type ProjectDocument,
@@ -112,6 +113,8 @@ export type ProjectWithJobs = {
   latestCaptionJob?: JobDocument | null;
   /** F30: the project's newest post. */
   latestPost?: PostDocument | null;
+  /** F36: the AI requests per project from Admin → Settings (for `allowedActions` and "requests used up"). */
+  planRequestLimit?: number;
 };
 
 /** The owner's project with its active job (stuck-job rule applied), its newest plan, revise, video and caption jobs, and (F30) its newest post, or null. */
@@ -131,14 +134,15 @@ export async function loadProjectWithJobs(db: Db, ownerId: string, projectId: st
     if (waiting && (await refreshScheduledPost(db, waiting, log))) project = (await getOwnedProject(db, ownerId, projectId)) ?? project;
   }
   const activeJob = project.activeJobId ? await getJob(db, project.activeJobId) : null;
-  const [latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost] = await Promise.all([
+  const [latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost, limits] = await Promise.all([
     getLatestPlanJob(db, project._id),
     project.currentPlanVersionId ? getLatestReviseJob(db, project._id) : null,
     project.currentPlanVersionId ? getLatestGenerateJob(db, project._id) : null,
     project.currentRenderId ? getLatestCaptionJob(db, project._id) : null,
     project.currentRenderId ? latestPostOf(db, { ownerId: project.ownerId, projectId: project._id }) : null,
+    readAppLimits(db),
   ]);
-  return { project, activeJob, latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost };
+  return { project, activeJob, latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost, planRequestLimit: limits.planRequestsPerProject };
 }
 
 /** A video or caption job waiting for its turn: how many video jobs are running or wait before it (else null). */

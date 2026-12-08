@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { apiSend } from "@/components/storyboard/client";
 import { Note } from "@/components/storyboard/Note";
 import { Button, cn } from "@/components/ui";
+import { pausedText } from "@/lib/paused-messages";
 
 // ④ Publish, the CAPTION box (F29; Stitch "Step 4 Publish", CAPTION block). Shown only when Instagram
 // is connected (decision 5). One text box with the caption and its hashtags at the end, a counter
@@ -159,7 +160,8 @@ export function CaptionBox({
         return;
       }
       setSuggesting(false);
-      setProblem(answer.message);
+      // F36: new AI work is paused (maintenance mode, the app's daily limit): writing by hand still works.
+      setProblem(pausedText(answer, "caption") ?? answer.message);
     },
     [flush, projectId, renderId, show],
   );

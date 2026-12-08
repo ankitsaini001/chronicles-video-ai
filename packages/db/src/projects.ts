@@ -5,6 +5,7 @@ import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempote
 import { isLanguageEnabled, LANGUAGES, languageUnavailableMessage, type Language } from "./languages";
 import { canRetryPlanJob, JOBS_COLLECTION, newPlanJob, planInputHash, toJobResource, type JobDocument, type JobResource, type JobType } from "./jobs";
 import { isCheckablePost, toPostSummary, type PostDocument, type PostSummaryResource } from "./post-approval";
+import { readAppLimits } from "./app-limits";
 import { addUsageWithinLimit } from "./usage-counters";
 import { USAGE_LIMITS } from "./usage";
 
@@ -278,6 +279,8 @@ export function allowedActionsFor(
     latestGenerateJob?: JobDocument | null;
     latestCaptionJob?: JobDocument | null;
     latestPost?: PostForActions | null;
+    /** F36: the AI requests per project from Admin → Settings (default: USAGE_LIMITS, 20). */
+    planRequestLimit?: number;
   } = {},
 ): AllowedAction[] {
   if (doc.state === "archived") return [];
@@ -286,7 +289,7 @@ export function allowedActionsFor(
     const videoJob = active?.type === "generate" || active?.type === "caption";
     return active && videoJob && (active.state === "queued" || active.state === "running") && !active.cancelRequestedAt ? ["cancel_job"] : [];
   }
-  const stepActions = [...stepActionsFor(doc, latestPlanJob, latestReviseJob, more.latestGenerateJob, more.latestCaptionJob), ...postActionsFor(doc, more.latestPost ?? null)];
+  const stepActions = [...stepActionsFor(doc, latestPlanJob, latestReviseJob, more.latestGenerateJob, more.latestCaptionJob, more.planRequestLimit), ...postActionsFor(doc, more.latestPost ?? null)];
   const actions: AllowedAction[] = ["rename", ...(isLanguageEnabled(doc.language) ? stepActions : stepActions.filter((a) => !AI_ACTIONS.includes(a)))];
   if (doc.state !== "publishing") actions.push("archive");
   return actions;
@@ -333,8 +336,9 @@ function stepActionsFor(
   latestReviseJob?: JobDocument | null,
   latestGenerateJob?: JobDocument | null,
   latestCaptionJob?: JobDocument | null,
+  planRequestLimit: number = USAGE_LIMITS.planRequestsPerProject,
 ): AllowedAction[] {
-  const underLimit = doc.planRequestCount < USAGE_LIMITS.planRequestsPerProject;
+  const underLimit = doc.planRequestCount < planRequestLimit;
   if (doc.state === "plan_failed") {
     const actions: AllowedAction[] = ["edit_idea"];
     if (latestPlanJob && underLimit && canRetryPlanJob(latestPlanJob, planInputHash(doc))) actions.push("retry_job");
@@ -383,6 +387,8 @@ export interface ProjectRelated {
   latestCaptionJob?: JobDocument | null;
   /** The project's newest post (F30: `latestPost`, `publish` / `retry_post`). */
   latestPost?: PostDocument | null;
+  /** F36: the AI requests per project from Admin → Settings (`retry_job`, `request_revision`; default 20). */
+  planRequestLimit?: number;
 }
 
 /**
@@ -415,6 +421,7 @@ export function toProjectResource(doc: ProjectDocument, related: ProjectRelated 
       latestGenerateJob: related.latestGenerateJob ?? null,
       latestCaptionJob: related.latestCaptionJob ?? null,
       latestPost: related.latestPost ?? null,
+      ...(related.planRequestLimit !== undefined ? { planRequestLimit: related.planRequestLimit } : {}),
     }),
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     createdAt: doc.createdAt.toISOString(),
@@ -490,11 +497,13 @@ export async function createProject(
   const session = db.client.startSession();
   try {
     await session.withTransaction(async () => {
+      // F36: the projects per day from Admin → Settings.
+      const { projectsPerDay } = await readAppLimits(db, session);
       const counted = await addUsageWithinLimit(db, session, {
         ownerId: input.ownerId,
         kind: "projects",
         timezone: input.timezone,
-        limit: USAGE_LIMITS.projectsPerDay,
+        limit: projectsPerDay,
         now,
       });
       if (!counted.ok) throw new ProjectQuotaExceededError(counted.limit, counted.used, counted.resetsAt);

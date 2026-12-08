@@ -12,6 +12,7 @@ import {
   toJobResource,
 } from "@bytereel/db";
 import { z } from "zod";
+import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem, ApiResult } from "@/lib/api/v1";
 import { assertPlanJobsReady, toApiProblem } from "@/lib/plan/api";
@@ -40,6 +41,9 @@ import { assertCaptionJobsReady, assertGenerateReady } from "@/lib/video/api";
 // still the project's video and the project is `video_ready`; project → `generating`. Nothing is
 // counted and no voice set-up is needed (Inngest and R2 only). Like a video job, its project's
 // language is checked first (422 LANGUAGE_UNAVAILABLE, the same rule as F4).
+// F36: storyboard, change and video jobs are refused with 503 MAINTENANCE / SPEND_CEILING while new AI /
+// video work is paused (lib/api/ai-pause.ts), after the 404 and language checks; caption jobs (no AI
+// service) are not.
 // After the commit the event `{jobId}:retry:{attempt}` goes to Inngest. Answer: 202 Job.
 
 const EmptyBody = z.strictObject({});
@@ -64,6 +68,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
           toApiProblem(error);
         }
       }
+      if (owned.type !== "caption") await assertAiWorkAllowed(db);
       const voice = owned.type === "generate" ? assertGenerateReady() : null;
       if (owned.type === "caption") assertCaptionJobsReady();
       else if (owned.type !== "generate") assertPlanJobsReady();

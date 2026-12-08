@@ -76,7 +76,8 @@ function fakeDb(initial: Doc | null = null, options: { failRead?: boolean } = {}
 describe("the settings document: defaults", () => {
   it("no document → version 0 and the defaults: 3 per address per India day, 50 per day", async () => {
     expect(EMAIL_SETTINGS_DEFAULTS).toEqual({ resetPerAddressPerDay: 3, resetPerDayApp: 50 });
-    expect(await readSettings(fakeDb().db)).toEqual({ version: 0, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 }, updatedAt: null, updatedBy: null });
+    // F36 adds maintenance, limits and ceilings (tests/admin-jobs-limits.test.ts).
+    expect(await readSettings(fakeDb().db)).toMatchObject({ version: 0, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 }, updatedAt: null, updatedBy: null });
   });
 
   it("a missing or out-of-range field reads as its default; a stored 0 per day stays 0 (switched off)", () => {
@@ -98,7 +99,7 @@ describe("I12 save (updateEmailSettings)", () => {
     const f = fakeDb();
     const now = new Date("2026-12-02T10:00:00Z");
     const out = await updateEmailSettings(f.db, { adminId: ADMIN_ID, expectedVersion: 0, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 }, now });
-    expect(out).toEqual({ change: "changed", settings: { version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 }, updatedAt: now.toISOString(), updatedBy: ADMIN_ID } });
+    expect(out).toMatchObject({ change: "changed", settings: { version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 }, updatedAt: now.toISOString(), updatedBy: ADMIN_ID } });
     expect(f.doc()).toMatchObject({ _id: "global", version: 1, emails: { resetPerAddressPerDay: 3, resetPerDayApp: 20 } });
     expect(f.audits).toHaveLength(1);
     expect(f.audits[0]).toMatchObject({ action: "settings.updated", subject: { type: "settings", id: "global" }, data: { from: { emails: { resetPerDayApp: 50 } }, to: { emails: { resetPerDayApp: 20 } } }, at: now });
@@ -179,7 +180,7 @@ describe("I12 body ranges", () => {
     expect(UpdateSettingsBodySchema.safeParse(body(emails)).success).toBe(ok);
   });
 
-  it("expectedVersion is required, a whole number ≥ 0; no other section yet (F36 adds them)", () => {
+  it("expectedVersion is required, a whole number ≥ 0; a given section must be complete (F36 sections: tests/admin-jobs-limits.test.ts)", () => {
     const emails = { resetPerAddressPerDay: 3, resetPerDayApp: 50 };
     expect(UpdateSettingsBodySchema.safeParse({ emails }).success).toBe(false);
     expect(UpdateSettingsBodySchema.safeParse({ expectedVersion: -1, emails }).success).toBe(false);
@@ -212,6 +213,6 @@ describe("I11/I12 are admins only", () => {
     expect(route.match(/^\s+access: "admin",$/gm)).toHaveLength(2);
     const page = readFileSync(path.join(root, "(admin)", "admin", "page.tsx"), "utf8");
     expect(page).toContain('{ key: "settings", label: "Settings", adminOnly: true }');
-    expect(page).toContain('if (raw === "settings" && user.role !== "admin") redirect("/admin?tab=invites");');
+    expect(page).toContain('if ((raw === "settings" || raw === "jobs") && user.role !== "admin") redirect("/admin?tab=invites");');
   });
 });

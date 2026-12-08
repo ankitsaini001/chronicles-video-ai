@@ -13,7 +13,8 @@ import { PROJECTS_COLLECTION } from "./projects";
 import { isStaffRole, STAFF_ROLES, toUserRole, type UserRole } from "./roles";
 import { inTransaction } from "./transaction";
 import { readUsageCount } from "./usage-counters";
-import { DEFAULT_TIMEZONE, isValidTimezone, USAGE_LIMITS, usagePeriods } from "./usage";
+import { readAppLimits } from "./app-limits";
+import { DEFAULT_TIMEZONE, isValidTimezone, usagePeriods } from "./usage";
 
 // F34 Admin (API.md §14.9 I1–I6, I16; DATABASE.md §4.1, §4.5, §7.2 row 16). Only staff (manager or admin,
 // roles.ts) reach these functions; I16 (change a role) only admins. The API checks the role first. Every
@@ -268,7 +269,7 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
   if (!doc) throw new AdminActionError("NOT_FOUND", ADMIN_MESSAGES.USER_NOT_FOUND);
   const timezone = typeof doc.timezone === "string" && isValidTimezone(doc.timezone) ? doc.timezone : DEFAULT_TIMEZONE;
   const periods = usagePeriods(timezone, now);
-  const [[row], videos, projects, voice, jobs, deletion, suspension, resetLink] = await Promise.all([
+  const [[row], videos, projects, voice, jobs, deletion, suspension, resetLink, limits] = await Promise.all([
     toAdminUsers(db, [doc], now),
     readUsageCount(db, userId, "videos", timezone, now),
     readUsageCount(db, userId, "projects", timezone, now),
@@ -279,6 +280,7 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
       ? db.collection<{ data?: { reason?: string }; at: Date }>(AUDIT_LOGS_COLLECTION).findOne({ action: "user.suspended", "subject.id": id }, { sort: { at: -1 }, projection: { data: 1, at: 1 } })
       : Promise.resolve(null),
     openResetLinkOf(db, id, now),
+    readAppLimits(db),
   ]);
   const titles = new Map(
     (await db.collection<{ _id: ObjectId; title: string }>(PROJECTS_COLLECTION).find({ _id: { $in: [...new Set(jobs.map((j) => j.projectId.toHexString()))].map((p) => new ObjectId(p)) }, ownerId: id }, { projection: { title: 1 } }).toArray()).map((p) => [
@@ -291,9 +293,9 @@ export async function getAdminUser(db: Db, userId: string, now: Date = new Date(
     ...row!,
     failedLoginCount: doc.failedLoginCount ?? 0,
     usage: {
-      videosToday: { used: videos, limit: USAGE_LIMITS.videosPerDay, resetsAt: periods.dayResetsAt.toISOString() },
-      projectsToday: { used: projects, limit: USAGE_LIMITS.projectsPerDay, resetsAt: periods.dayResetsAt.toISOString() },
-      voiceCharactersThisMonth: { used: voice, limit: USAGE_LIMITS.voiceCharactersPerMonth, resetsAt: periods.monthResetsAt.toISOString() },
+      videosToday: { used: videos, limit: limits.videosPerDay, resetsAt: periods.dayResetsAt.toISOString() },
+      projectsToday: { used: projects, limit: limits.projectsPerDay, resetsAt: periods.dayResetsAt.toISOString() },
+      voiceCharactersThisMonth: { used: voice, limit: limits.voiceCharactersPerMonth, resetsAt: periods.monthResetsAt.toISOString() },
     },
     recentJobs: jobs.map((j) => ({
       id: j._id.toHexString(),

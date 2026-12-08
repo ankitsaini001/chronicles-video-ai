@@ -3,7 +3,7 @@ import { z } from "zod";
 import { captionHash, invalidateOpenPosts } from "./post-approval";
 import { cleanPostCaptionText, POST_CAPTION_LIMITS, postCaptionLength } from "./post-caption";
 import { PROJECTS_COLLECTION, type ProjectDocument, type ProjectState } from "./projects";
-import { USAGE_LIMITS } from "./usage";
+import { readAppLimits } from "./app-limits";
 
 // F29 "AI caption + hashtags" (API.md H1, H7; DATABASE.md §4.8 `captionDraft`): the request bodies,
 // the count of one AI caption suggestion toward the project's 20 AI requests (with its in-flight
@@ -73,7 +73,7 @@ const leaseFree = (now: Date): Filter<ProjectDocument> => ({ captionSuggestingUn
 
 export type CaptionRequestCount =
   | { ok: true; used: number; leaseId: string }
-  | { ok: false; reason: "quota"; used: number }
+  | { ok: false; reason: "quota"; used: number; limit?: number }
   | { ok: false; reason: "state" }
   | { ok: false; reason: "draft_exists"; draft: CaptionDraftDocument }
   | { ok: false; reason: "in_progress" };
@@ -91,7 +91,8 @@ export async function countCaptionRequest(
   db: Db,
   input: { ownerId: string; projectId: ObjectId; renderId: ObjectId; onlyIfEmpty?: boolean; now?: Date },
 ): Promise<CaptionRequestCount> {
-  const limit = USAGE_LIMITS.planRequestsPerProject;
+  // F36: the AI requests per project from Admin → Settings.
+  const limit = (await readAppLimits(db)).planRequestsPerProject;
   const projects = db.collection<ProjectDocument>(PROJECTS_COLLECTION);
   const ownerId = new ObjectId(input.ownerId);
   const now = input.now ?? new Date();
@@ -118,7 +119,7 @@ export async function countCaptionRequest(
   if (!project || !CAPTION_EDIT_STATES.includes(project.state) || !project.currentRenderId?.equals(input.renderId)) return { ok: false, reason: "state" };
   if (input.onlyIfEmpty && project.captionDraft && hasCaptionText(project.captionDraft)) return { ok: false, reason: "draft_exists", draft: project.captionDraft };
   if (project.captionSuggestingUntil && project.captionSuggestingUntil.getTime() > now.getTime()) return { ok: false, reason: "in_progress" };
-  if (project.planRequestCount >= limit) return { ok: false, reason: "quota", used: project.planRequestCount };
+  if (project.planRequestCount >= limit) return { ok: false, reason: "quota", used: project.planRequestCount, limit };
   // Something changed between the two reads (e.g. a lease ended just now): say "in progress", the
   // page checks again a little later.
   return { ok: false, reason: "in_progress" };

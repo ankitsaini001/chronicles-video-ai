@@ -10,8 +10,10 @@ import {
   PLAN_ERROR_RETRYABLE,
   planInputHash,
   planJobKey,
+  planQuotaMessage,
   retryEventId,
   type JobDocument,
+  type RetryHook,
   type PlanCheckpoint,
   type PlanJobErrorCode,
   type PlannerAnswer,
@@ -19,7 +21,7 @@ import {
 import { PLAN_VERSION_SCHEMA_VERSION, PLAN_VERSIONS_COLLECTION, type PlanVersionDocument, type PlanStatsDoc, type StoredPlan, type ValidationIssueDoc } from "./plan-versions";
 import { assertLanguageEnabled, ProjectActionError, PROJECTS_COLLECTION, titleAfterPlan, type ProjectDocument } from "./projects";
 import type { RevisionDocument } from "./revisions";
-import { USAGE_LIMITS } from "./usage";
+import { readAppLimits } from "./app-limits";
 
 // The life of a `plan` job (F15; docs/DATABASE.md §4.9, §7.2 rows 8 and 18; API.md E2).
 // Called by the Inngest function `plan-video` (apps/web/inngest) and by the API routes.
@@ -132,7 +134,8 @@ export async function reservePlanRequest(
   input: { jobId: ObjectId; attempt: number; maxRequests: number; message: string; percent: number; now?: Date },
 ): Promise<PlanRequestReservation> {
   const now = input.now ?? new Date();
-  const limit = USAGE_LIMITS.planRequestsPerProject;
+  // F36: the AI requests per project from Admin → Settings (read once, before the transaction).
+  const limit = (await readAppLimits(db)).planRequestsPerProject;
   const session = db.client.startSession();
   let result: PlanRequestReservation = "stale";
   try {
@@ -292,7 +295,7 @@ export async function failPlanJob(
   input: { jobId: ObjectId; attempt?: number; code: PlanJobErrorCode; stage: "plan" | "validate"; detail?: string; staleBefore?: Date; queuedBefore?: Date; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
-  const message = JOB_MESSAGES[input.code];
+  const message = input.code === "QUOTA_EXCEEDED" ? planQuotaMessage((await readAppLimits(db)).planRequestsPerProject) : JOB_MESSAGES[input.code];
   const session = db.client.startSession();
   let failed = false;
   try {
@@ -352,13 +355,13 @@ export async function failPlanJob(
  */
 export async function retryPlanJob(
   db: Db,
-  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; now?: Date },
+  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; alsoInTransaction?: RetryHook; now?: Date },
 ): Promise<JobDocument> {
   const now = input.now ?? new Date();
   if (!/^[0-9a-f]{24}$/.test(input.jobId) || !/^[0-9a-f]{24}$/.test(input.ownerId)) throw new ProjectActionError("NOT_FOUND", "We couldn't find this job.");
   const ownerId = new ObjectId(input.ownerId);
   const jobId = new ObjectId(input.jobId);
-  const limit = USAGE_LIMITS.planRequestsPerProject;
+  const limit = (await readAppLimits(db)).planRequestsPerProject;
   const session = db.client.startSession();
   let result: JobDocument | null = null;
   try {
@@ -380,7 +383,7 @@ export async function retryPlanJob(
         throw new ProjectActionError("INVALID_STATE", "This step can't be retried. Please edit your idea instead.", { jobState: job.state, retryable: job.error?.retryable ?? false });
       }
       if (project.planRequestCount >= limit) {
-        throw new ProjectActionError("QUOTA_EXCEEDED", `This project has reached ${limit} storyboard requests. Start a new project to keep going.`, {
+        throw new ProjectActionError("QUOTA_EXCEEDED", planQuotaMessage(limit), {
           quota: "plan_requests_per_project",
           limit,
           used: project.planRequestCount,
@@ -413,6 +416,8 @@ export async function retryPlanJob(
       };
       const updated = await jobs.findOneAndUpdate({ _id: job._id, attempt: job.attempt, state: job.state }, { $set: next }, { session, returnDocument: "after" });
       if (!updated) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
+      // F36 (I9): the admin's retry writes its audit row in the same transaction.
+      await input.alsoInTransaction?.(session, updated);
       if (input.idempotencyLock) {
         const answer = input.respond(updated);
         await finishIdempotencyInTransaction(db, input.idempotencyLock, answer.status, answer.body, session);

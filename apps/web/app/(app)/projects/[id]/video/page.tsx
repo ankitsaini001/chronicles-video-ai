@@ -94,7 +94,9 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
     const [current, history] = await Promise.all([getCurrentPlanVersion(db, project), listRevisions(db, project, { limit: 20, cursor: null, stage: "video" })]);
     if (!current) throw new Error("This project's storyboard could not be found.");
     // The newest change request failed: its message (and Try again, by the revise job's own rule) shows under it, when it was asked here.
-    const failedChange = failedChangeFor(project, loaded.latestReviseJob, history.items[0]);
+    // F36: the AI requests per project from Admin → Settings.
+    const planRequestLimit = loaded.planRequestLimit ?? USAGE_LIMITS.planRequestsPerProject;
+    const failedChange = failedChangeFor(project, loaded.latestReviseJob, history.items[0], planRequestLimit);
     const activeJob = resource.activeJob;
     const changeRunning = activeJob?.type === "revise";
     const languageOn = isLanguageEnabled(project.language);
@@ -130,7 +132,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
           failedJob: failedChange ? { id: failedChange.id, message: failedChange.message } : null,
           canRequest: !storyboardChanged && resource.allowedActions.includes("request_revision") && !archived,
           canRetry: !storyboardChanged && failedChange?.canRetry === true,
-          requestsUsedUp: project.planRequestCount >= USAGE_LIMITS.planRequestsPerProject,
+          requestsUsedUp: project.planRequestCount >= planRequestLimit,
           unavailableNote: !languageOn
             ? `AI changes aren't available for ${LANGUAGE_NAMES[project.language]} videos right now. You can still edit the narration yourself.`
             : storyboardChanged

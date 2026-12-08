@@ -13,6 +13,7 @@ import {
   ProjectQuotaExceededError,
   projectsPerDayMessage,
 } from "@bytereel/db";
+import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem, ApiResult } from "@/lib/api/v1";
 import { assertPlanJobsReady, toApiProblem } from "@/lib/plan/api";
@@ -51,7 +52,8 @@ export const GET = apiRoute({
 // Pipeline (lib/api/v1.ts): Origin → session → 10 per hour per user → JSON body (64 KB, strict) →
 // Idempotency-Key → here. Then (F15, full spec):
 //   0. the language must be switched on (packages/db/src/languages.ts), else 422
-//      LANGUAGE_UNAVAILABLE: nothing saved or counted, no AI job;
+//      LANGUAGE_UNAVAILABLE: nothing saved or counted, no AI job; F36: then maintenance mode and the
+//      app's daily limits (503 MAINTENANCE / SPEND_CEILING, lib/api/ai-pause.ts), nothing saved;
 //   1. the AI planner and Inngest must be set up (else 500, nothing saved or counted);
 //   2. ONE transaction: the projects/day quota (5, user timezone), the project in state `planning`
 //      (planRequestCount 0: counted when the job really asks Gemini), its queued `plan` job, and the
@@ -72,6 +74,8 @@ export const POST = apiRoute({
     } catch (error) {
       toApiProblem(error);
     }
+    // F36: maintenance mode / the app's daily limits (503), before anything is counted or saved.
+    await assertAiWorkAllowed(db);
     assertPlanJobsReady();
     let created: Awaited<ReturnType<typeof createProject>>;
     try {

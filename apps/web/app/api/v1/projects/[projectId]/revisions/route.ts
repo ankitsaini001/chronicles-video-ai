@@ -9,6 +9,7 @@ import {
   toJobResource,
   toRevisionResource,
 } from "@bytereel/db";
+import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem, ApiResult } from "@/lib/api/v1";
 import { assertPlanJobsReady, toApiProblem } from "@/lib/plan/api";
@@ -36,6 +37,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     body: RevisionBodySchema,
     idempotent: true,
     handle: async ({ db, user, body, idempotencyLock }) => {
+      // F36: maintenance mode / the app's daily limits (503), before anything is saved.
+      await assertAiWorkAllowed(db);
       assertPlanJobsReady();
       let created;
       try {

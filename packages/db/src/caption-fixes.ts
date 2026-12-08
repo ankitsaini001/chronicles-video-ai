@@ -5,7 +5,7 @@ import { CAPTION_MESSAGES } from "./caption-messages";
 import { renderInputHash, type RenderToSave } from "./generate-jobs";
 import { cleanIdeaText } from "./idea-text";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
-import { getJob, JOBS_COLLECTION, retryEventId, type JobDocument, type JobStage } from "./jobs";
+import { getJob, JOBS_COLLECTION, retryEventId, type JobDocument, type JobStage, type RetryHook } from "./jobs";
 import { PLAN_VERSIONS_COLLECTION, type PlanVersionDocument } from "./plan-versions";
 import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
 import { invalidateOpenPosts } from "./post-approval";
@@ -332,7 +332,7 @@ function requeueFields(job: JobDocument, now: Date): Partial<JobDocument> {
  */
 export async function retryCaptionJob(
   db: Db,
-  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; now?: Date },
+  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; alsoInTransaction?: RetryHook; now?: Date },
 ): Promise<JobDocument> {
   const now = input.now ?? new Date();
   if (!/^[0-9a-f]{24}$/.test(input.jobId) || !/^[0-9a-f]{24}$/.test(input.ownerId)) throw new ProjectActionError("NOT_FOUND", "We couldn't find this job.");
@@ -366,6 +366,8 @@ export async function retryCaptionJob(
       if (moved.matchedCount !== 1) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
       const updated = await jobs.findOneAndUpdate({ _id: job._id, attempt: job.attempt, state: job.state }, { $set: requeueFields(job, now) }, { session, returnDocument: "after" });
       if (!updated) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
+      // F36 (I9): the admin's retry writes its audit row in the same transaction.
+      await input.alsoInTransaction?.(session, updated);
       if (input.idempotencyLock) {
         const answer = input.respond(updated);
         await finishIdempotencyInTransaction(db, input.idempotencyLock, answer.status, answer.body, session);

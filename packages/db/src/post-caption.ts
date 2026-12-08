@@ -54,6 +54,11 @@ export function joinPostCaption(caption: string, hashtags: readonly string[]): s
   return hashtags.length > 0 ? `${caption}\n\n${hashtags.join(" ")}` : caption;
 }
 
+/** F36: the "used all N of its AI requests" sentence for the limit set in Admin → Settings (20 by default). */
+export function captionQuotaMessage(limit: number): string {
+  return `This project has used all ${limit} of its AI requests. You can still write your own caption.`;
+}
+
 /** What the creator reads in the caption box (F29). Shown as is. */
 export const POST_CAPTION_MESSAGES = {
   SUGGESTING: "Writing a caption for your video…",

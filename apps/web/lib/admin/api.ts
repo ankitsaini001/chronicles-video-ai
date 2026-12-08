@@ -1,4 +1,21 @@
-import { ADMIN_PAGE, ADMIN_USER_STATUSES, AdminActionError, COST_PROVIDERS, EMAIL_SETTINGS_RANGES, InvalidAdminCursorError, isCostProvider, SUSPEND_REASON_MAX, USER_ROLES, type UsageProvider } from "@bytereel/db";
+import {
+  ADMIN_PAGE,
+  ADMIN_JOB_FILTERS,
+  ADMIN_JOB_TYPES,
+  ADMIN_USER_STATUSES,
+  AdminActionError,
+  CEILING_SETTINGS_RANGES,
+  COST_PROVIDERS,
+  EMAIL_SETTINGS_RANGES,
+  InvalidAdminCursorError,
+  isCostProvider,
+  LIMIT_SETTINGS_RANGES,
+  MAINTENANCE_MESSAGE_MAX,
+  SUSPEND_REASON_MAX,
+  USER_ROLES,
+  type AdminJobFilter,
+  type UsageProvider,
+} from "@bytereel/db";
 import { z } from "zod";
 import { API_MESSAGES, ApiProblem, type ApiErrorCode } from "../api/v1";
 
@@ -79,29 +96,55 @@ export const SetRoleBodySchema = z.strictObject({
   role: z.enum(USER_ROLES, { error: `must be one of ${USER_ROLES.join(", ")}` }),
 });
 
+/** A whole number in a range, with the "must be from MIN to MAX" message. */
+function wholeIn(range: { min: number; max: number }) {
+  const error = `must be from ${range.min} to ${range.max}`;
+  return z.number({ error: "must be a number" }).int({ error: "must be a whole number" }).min(range.min, { error }).max(range.max, { error });
+}
+
+/** A strict section of whole numbers, one field per range. */
+function numberSection<K extends string>(ranges: Record<K, { min: number; max: number }>) {
+  return z.strictObject(Object.fromEntries(Object.entries<{ min: number; max: number }>(ranges).map(([key, range]) => [key, wholeIn(range)])) as Record<K, ReturnType<typeof wholeIn>>);
+}
+
 /**
- * I12 body (F35: only the `emails` section; F36 adds maintenance, limits, ceilings, models and voices as more
- * sections). `expectedVersion` = the version the page read. Whole numbers in range, nothing else.
+ * I12 body (F35: `emails`; F36: `maintenance`, `limits`, `ceilings`). `expectedVersion` = the version the page
+ * read. Strict everywhere. Each section is optional (a section left out keeps its saved values, so an F35
+ * caller sending only `emails` keeps working) but a section that is given must be complete; at least one
+ * section. Whole numbers in range; `maintenance.message` text ≤ 300 characters or null (empty → null).
  */
-export const UpdateSettingsBodySchema = z.strictObject({
-  expectedVersion: z.number({ error: "must be a number" }).int({ error: "must be a whole number" }).min(0, { error: "must be 0 or more" }),
-  emails: z.strictObject({
-    resetPerAddressPerDay: z
-      .number({ error: "must be a number" })
-      .int({ error: "must be a whole number" })
-      .min(EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max}` })
-      .max(EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.min} to ${EMAIL_SETTINGS_RANGES.resetPerAddressPerDay.max}` }),
-    resetPerDayApp: z
-      .number({ error: "must be a number" })
-      .int({ error: "must be a whole number" })
-      .min(EMAIL_SETTINGS_RANGES.resetPerDayApp.min, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerDayApp.min} to ${EMAIL_SETTINGS_RANGES.resetPerDayApp.max}` })
-      .max(EMAIL_SETTINGS_RANGES.resetPerDayApp.max, { error: `must be from ${EMAIL_SETTINGS_RANGES.resetPerDayApp.min} to ${EMAIL_SETTINGS_RANGES.resetPerDayApp.max}` }),
-  }),
-});
+export const UpdateSettingsBodySchema = z
+  .strictObject({
+    expectedVersion: z.number({ error: "must be a number" }).int({ error: "must be a whole number" }).min(0, { error: "must be 0 or more" }),
+    emails: numberSection(EMAIL_SETTINGS_RANGES).optional(),
+    maintenance: z
+      .strictObject({
+        active: z.boolean({ error: "must be true or false" }),
+        message: z.string({ error: "must be text" }).max(MAINTENANCE_MESSAGE_MAX, { error: `must be at most ${MAINTENANCE_MESSAGE_MAX} characters` }).nullable(),
+      })
+      .optional(),
+    limits: numberSection(LIMIT_SETTINGS_RANGES).optional(),
+    ceilings: numberSection(CEILING_SETTINGS_RANGES).optional(),
+  })
+  .refine((b) => b.emails !== undefined || b.maintenance !== undefined || b.limits !== undefined || b.ceilings !== undefined, { error: "give at least one section (emails, maintenance, limits, ceilings)", path: ["emails"] });
 
 export type UpdateSettingsBody = z.infer<typeof UpdateSettingsBodySchema>;
 
-/** I7 body (F35): nothing (`{}`); any field is refused. */
+/**
+ * I8 query (F36): `filter` failed (default) | stuck | recent, `type` (a job type, optional), `limit`, `cursor`.
+ */
+export function jobsQuery(url: URL): { filter: AdminJobFilter; type: (typeof ADMIN_JOB_TYPES)[number] | null; limit: number; cursor: string | null } {
+  const page = adminPageQuery(url, ["filter", "type"]);
+  const filter = url.searchParams.get("filter") ?? "failed";
+  const type = url.searchParams.get("type");
+  const issues: Issue[] = [];
+  if (!(ADMIN_JOB_FILTERS as readonly string[]).includes(filter)) issues.push({ path: "filter", message: `must be one of ${ADMIN_JOB_FILTERS.join(", ")}` });
+  if (type !== null && type !== "" && !(ADMIN_JOB_TYPES as readonly string[]).includes(type)) issues.push({ path: "type", message: `must be one of ${ADMIN_JOB_TYPES.join(", ")}` });
+  if (issues.length) throw invalid(issues);
+  return { ...page, filter: filter as AdminJobFilter, type: type ? (type as (typeof ADMIN_JOB_TYPES)[number]) : null };
+}
+
+/** I7 body (F35): nothing (`{}`); any field is refused. I9 (F36) too. */
 export const CreateResetLinkBodySchema = z.strictObject({});
 
 const STATUS: Record<AdminActionError["code"], number> = { NOT_FOUND: 404, ALREADY_EXISTS: 409, INVALID_STATE: 409, INVALID_INPUT: 400 };

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AUDIT_LOGS_COLLECTION } from "./collections";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { INSTAGRAM_CONNECTIONS_COLLECTION, type InstagramConnectionDocument } from "./instagram-connections";
-import { JOB_SCHEMA_VERSION, JOBS_COLLECTION, retryEventId, type JobDocument, type JobStage } from "./jobs";
+import { JOB_SCHEMA_VERSION, JOBS_COLLECTION, retryEventId, type JobDocument, type JobStage, type RetryHook } from "./jobs";
 import { USER_COLLECTION } from "./login-guard";
 import { insertNotifications, newNotification, POST_NOTIFICATIONS } from "./notifications";
 import { decodeCursor, encodeCursor, InvalidCursorError } from "./plan-versions";
@@ -528,7 +528,7 @@ export type RetryPostResult = { post: PostDocument; job: JobDocument; project: P
  */
 export async function retryPost(
   db: Db,
-  input: { ownerId: string; postId: string; idempotencyLock?: IdempotencyLock | null; respond: (out: RetryPostResult) => { status: number; body: unknown }; now?: Date },
+  input: { ownerId: string; postId: string; idempotencyLock?: IdempotencyLock | null; respond: (out: RetryPostResult) => { status: number; body: unknown }; alsoInTransaction?: RetryHook; now?: Date },
 ): Promise<RetryPostResult> {
   const now = input.now ?? new Date();
   if (!isHex(input.postId) || !isHex(input.ownerId)) throw new ProjectActionError("NOT_FOUND", POST_MESSAGES.POST_NOT_FOUND);
@@ -605,6 +605,8 @@ export async function retryPost(
       if (!moved) throw new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.");
       await audit(db, session, { actorId: ownerId, action: "post.retried", postId: post._id, data: { projectId: project._id, attempt }, now });
       result = { post: updatedPost, job: updatedJob, project: moved };
+      // F36 (I9): the admin's retry writes its audit row in the same transaction.
+      await input.alsoInTransaction?.(session, updatedJob);
       if (input.idempotencyLock) {
         const answer = input.respond(result);
         await finishIdempotencyInTransaction(db, input.idempotencyLock, answer.status, answer.body, session);

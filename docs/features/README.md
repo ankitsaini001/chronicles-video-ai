@@ -95,7 +95,7 @@ This folder is our build plan. **One file = one feature.** If we ever lose track
 | F33 | [Settings page](F33-settings.md) | F32 | 🧪 Testing |
 | F34 | [Admin: invite list, users and API costs](F34-admin-allowlist-users.md) | F33 | 🧪 Testing |
 | F35 | [Forgot password (email) + admin reset link](F35-admin-reset-password.md) | F34 | ✅ Done |
-| F36 | [Admin: jobs, spend and limits](F36-admin-jobs-spend.md) | F35 | ⬜ Not started |
+| F36 | [Admin: jobs, spend and limits](F36-admin-jobs-spend.md) | F35 | 🔄 In progress |
 | F37 | [Meta callbacks + Privacy and Terms pages](F37-meta-callbacks-legal.md) | F28 | ⬜ Not started |
 | F38 | [Deploy to production + invite beta users](F38-deploy-production.md) | F37 | ⬜ Not started |
 

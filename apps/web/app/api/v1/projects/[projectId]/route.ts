@@ -1,4 +1,4 @@
-import { API_RATE_LIMITS, archiveProject, editProjectIdea, getLatestPlanJob, parseIfMatch, renameProject, toProjectResource, UpdateProjectBodySchema } from "@bytereel/db";
+import { API_RATE_LIMITS, archiveProject, editProjectIdea, getLatestPlanJob, parseIfMatch, readAppLimits, renameProject, toProjectResource, UpdateProjectBodySchema } from "@bytereel/db";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem } from "@/lib/api/v1";
 import { toApiProblem, toProjectResourceOf } from "@/lib/plan/api";
@@ -40,7 +40,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ pr
           body.text !== undefined
             ? await editProjectIdea(db, { ownerId: user.id, projectId, body: { text: body.text, title: body.title, expectedStateVersion: body.expectedStateVersion } })
             : await renameProject(db, { ownerId: user.id, projectId, title: body.title!, expectedStateVersion: body.expectedStateVersion });
-        return toProjectResource(project, { latestPlanJob: await getLatestPlanJob(db, project._id) });
+        // F36: `retry_job` follows the AI requests per project set in Admin → Settings.
+        return toProjectResource(project, { latestPlanJob: await getLatestPlanJob(db, project._id), planRequestLimit: (await readAppLimits(db)).planRequestsPerProject });
       } catch (error) {
         return toApiProblem(error);
       }

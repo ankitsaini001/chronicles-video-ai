@@ -618,7 +618,8 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await as(admin);
     await p.goto({ url: `${base}/admin?tab=settings`, timeout: 30_000 });
     const form = await until(`!!document.querySelector('[data-testid="settings-form"]') && document.querySelector('nav[aria-label="Admin sections"] a[aria-current="page"]')?.textContent === "Settings"`);
-    const labels = String(await js(`[...document.querySelectorAll('[data-testid="settings-form"] label')].map((l) => l.textContent).join("|")`));
+    // F36: the form has more cards now (maintenance, limits); these are the "Password reset emails" card's labels.
+    const labels = String(await js(`[...document.querySelectorAll('[data-testid="settings-emails"] label')].map((l) => l.textContent).join("|")`));
     const sentLine = await js(`document.querySelector('[data-testid="settings-sent-today"]')?.textContent`);
     check(
       "UI (admin): the Settings tab: 'Password reset emails', the two labelled fields with their ranges, 'Sent today: N of 50 (India day).'",

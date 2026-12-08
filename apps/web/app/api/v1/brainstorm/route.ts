@@ -1,5 +1,6 @@
 import { API_RATE_LIMITS, BrainstormBodySchema, countBrainstormWithinLimit, finishProviderUsage, reserveProviderUsage } from "@bytereel/db";
 import type { ObjectId } from "mongodb";
+import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { runBrainstorm } from "@/lib/brainstorm/handler";
 import { brainstormProviderFromEnv } from "@/lib/brainstorm/provider";
@@ -22,6 +23,8 @@ export const POST = apiRoute({
     runBrainstorm(
       { user, body, requestId },
       {
+        // F36: maintenance mode / the app's daily limits, before the daily count and Gemini.
+        checkPause: () => assertAiWorkAllowed(db),
         provider: () => brainstormProviderFromEnv(process.env),
         countToday: (u) => countBrainstormWithinLimit(db, { ownerId: u.id, timezone: u.timezone }),
         reserveUsage: (input) => reserveProviderUsage(db, { ...input, provider: "gemini", operation: "brainstorm" }),

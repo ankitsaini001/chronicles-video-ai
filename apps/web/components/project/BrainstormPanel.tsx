@@ -5,6 +5,7 @@ import { ENABLED_LANGUAGES } from "@bytereel/db/languages";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button, cn } from "@/components/ui";
 import type { Language } from "@/lib/auth/session";
+import { pausedText } from "@/lib/paused-messages";
 
 // ① Idea "✨ Brainstorm with AI" + "IDEAS FROM AI" (Stitch "Step 1 Idea", PRD §6.1, API.md C7; F14).
 // A secondary pill opens a small subject box; "Get ideas" sends C7 POST /api/v1/brainstorm with the
@@ -31,7 +32,7 @@ type BrainstormPanelProps = {
   disabled?: boolean;
 };
 
-type ApiErrorBody = { error?: { code?: string; message?: string; details?: { retryAfterSeconds?: number; resetsAt?: string; limit?: number } } };
+type ApiErrorBody = { error?: { code?: string; message?: string; details?: { retryAfterSeconds?: number; resetsAt?: string; limit?: number; ceiling?: string } } };
 type Result = { subject: string; language: Language; ideas: BrainstormIdea[] };
 
 /** The server stops at 30 s; this is only a safety net if the network hangs. */
@@ -150,7 +151,8 @@ export function BrainstormPanel({ language, ideaText, picked, onPick, timezone, 
       case "PROVIDER_BUSY":
         return setError(json.error?.message ?? MESSAGES.BUSY);
       default:
-        return setError(response.status >= 500 ? MESSAGES.INTERNAL : (json.error?.message ?? MESSAGES.INTERNAL));
+        // F36: new work is paused (maintenance mode, the app's daily limit).
+        return setError(pausedText(json.error ?? {}, "brainstorm") ?? (response.status >= 500 ? MESSAGES.INTERNAL : (json.error?.message ?? MESSAGES.INTERNAL)));
     }
   }
 

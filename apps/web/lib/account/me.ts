@@ -1,4 +1,4 @@
-import { countUnreadNotifications, getDb, getInstagramConnection, readDbConfig, readUsageCount, USAGE_LIMITS, usagePeriods, type InstagramConnectionDocument, type UsageKind } from "@bytereel/db";
+import { countUnreadNotifications, getDb, getInstagramConnection, readDbConfig, readSettings, readUsageCount, usagePeriods, type AppSettings, type InstagramConnectionDocument, type UsageKind } from "@bytereel/db";
 import type { SessionUser } from "../auth/session";
 import { meInstagram } from "../instagram/connection";
 
@@ -12,7 +12,8 @@ import { meInstagram } from "../instagram/connection";
 // - instagram: real since F28 (the `instagramConnections` status and username; `not_connected`
 //   without a connection or after Disconnect)
 // - unreadNotifications: real since F32 (unread `notifications`; the bell's dot)
-// - maintenance: off until the `settings` document exists (F27/F36)
+// - maintenance: real since F36 (Admin → Settings → Maintenance mode); the limits too (F36: the
+//   numbers come from the same settings document, read on every request: no cache)
 
 export type Usage = { used: number; limit: number; resetsAt: string | null };
 
@@ -35,6 +36,15 @@ export type Me = {
 
 /** Reads one of this user's usage counts for the current period (the real one reads `usageCounters`). */
 export type UsageReader = (user: Pick<SessionUser, "id" | "timezone">, now: Date, kind: UsageKind) => Promise<number>;
+
+/** Reads the global settings (F36: the limits and maintenance mode; the real one reads `settings`). */
+export type SettingsReader = () => Promise<Pick<AppSettings, "limits" | "maintenance">>;
+
+const readAppSettings: SettingsReader = () => {
+  const settings = readDbConfig(process.env);
+  if (!settings.ok) throw new Error(settings.problems.join(" "));
+  return readSettings(getDb(settings.config));
+};
 
 const readUsage: UsageReader = (user, now, kind) => {
   const settings = readDbConfig(process.env);
@@ -61,13 +71,24 @@ const readInstagram: InstagramReader = (userId) => {
 };
 
 /** This user's usage against the limits, with reset times in the user's timezone. */
-export async function getUsage(user: Pick<SessionUser, "id" | "timezone">, now: Date = new Date(), read: UsageReader = readUsage): Promise<UsageSet> {
+export async function getUsage(
+  user: Pick<SessionUser, "id" | "timezone">,
+  now: Date = new Date(),
+  read: UsageReader = readUsage,
+  settings: SettingsReader | Pick<AppSettings, "limits"> = readAppSettings,
+): Promise<UsageSet> {
   const periods = usagePeriods(user.timezone, now);
-  const [videos, projects, voiceChars] = await Promise.all([read(user, now, "videos"), read(user, now, "projects"), read(user, now, "voiceChars")]);
+  const [videos, projects, voiceChars, current] = await Promise.all([
+    read(user, now, "videos"),
+    read(user, now, "projects"),
+    read(user, now, "voiceChars"),
+    typeof settings === "function" ? settings() : settings,
+  ]);
+  const { limits } = current;
   return {
-    videosToday: { used: videos, limit: USAGE_LIMITS.videosPerDay, resetsAt: periods.dayResetsAt.toISOString() },
-    projectsToday: { used: projects, limit: USAGE_LIMITS.projectsPerDay, resetsAt: periods.dayResetsAt.toISOString() },
-    voiceCharactersThisMonth: { used: voiceChars, limit: USAGE_LIMITS.voiceCharactersPerMonth, resetsAt: periods.monthResetsAt.toISOString() },
+    videosToday: { used: videos, limit: limits.videosPerUserPerDay, resetsAt: periods.dayResetsAt.toISOString() },
+    projectsToday: { used: projects, limit: limits.projectsPerUserPerDay, resetsAt: periods.dayResetsAt.toISOString() },
+    voiceCharactersThisMonth: { used: voiceChars, limit: limits.voiceCharactersPerUserPerMonth, resetsAt: periods.monthResetsAt.toISOString() },
   };
 }
 
@@ -75,8 +96,17 @@ export async function getUsage(user: Pick<SessionUser, "id" | "timezone">, now: 
  * B1 for the signed-in user. Built field by field from the safe session user, so the
  * login-protection fields (failedLoginCount, lockedUntil, lastLoginAt) can never appear.
  */
-export async function getMe(user: SessionUser, now: Date = new Date(), read?: UsageReader, instagram: InstagramReader = readInstagram, unread: UnreadReader = readUnread): Promise<Me> {
-  const [usage, connection, unreadNotifications] = await Promise.all([getUsage(user, now, read), instagram(user.id), unread(user.id)]);
+export async function getMe(
+  user: SessionUser,
+  now: Date = new Date(),
+  read?: UsageReader,
+  instagram: InstagramReader = readInstagram,
+  unread: UnreadReader = readUnread,
+  settings: SettingsReader = readAppSettings,
+): Promise<Me> {
+  // One settings read for the limits and maintenance mode.
+  const current = await settings();
+  const [usage, connection, unreadNotifications] = await Promise.all([getUsage(user, now, read, current), instagram(user.id), unread(user.id)]);
   return {
     id: user.id,
     name: user.name,
@@ -89,6 +119,6 @@ export async function getMe(user: SessionUser, now: Date = new Date(), read?: Us
     usage,
     instagram: meInstagram(connection, now),
     unreadNotifications,
-    maintenance: { active: false, message: null },
+    maintenance: { active: current.maintenance.active, message: current.maintenance.active ? current.maintenance.message : null },
   };
 }

@@ -312,7 +312,7 @@ export async function runPlanJob(input: { event: PlanJobEvent; runId: string | n
       case "busy":
         return fail("PROVIDER_BUSY", "plan", result.status === "limit" ? "Request limit for this attempt reached" : "Gemini stayed busy after the allowed retries");
       case "quota":
-        return fail("QUOTA_EXCEEDED", "plan", "The project already used its 20 storyboard requests");
+        return fail("QUOTA_EXCEEDED", "plan", "The project already used its storyboard requests (the limit in Admin → Settings)");
       case "language":
         return fail("LANGUAGE_UNAVAILABLE", "plan", "The project's language is switched off");
       case "rejected":

@@ -6,6 +6,7 @@ import type { PlanVersionResource, ProjectResource, RevisionResource } from "@by
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
+import { pausedText } from "@/lib/paused-messages";
 import { sceneNotes, sceneNumber, type SceneLike } from "@/lib/storyboard/view";
 import { approveLabel } from "@/lib/video/new-video";
 import { ChangesPanel } from "./ChangesPanel";
@@ -122,9 +123,11 @@ function Body({ project, version, revisions, failedChange, requestsUsedUp, sampl
     setFocusTarget(null);
   }, [focusTarget, setFocusTarget]);
 
-  function fail(answer: { code: string; message: string }) {
+  function fail(answer: { code: string; message: string; details?: Record<string, unknown> | undefined }) {
     setBusy(false);
-    setProblem({ message: answer.code === "STALE_VERSION" ? CLIENT_MESSAGES.STALE : answer.message, stale: answer.code === "STALE_VERSION" });
+    // F36: Approve while new work is paused (maintenance mode, the app's daily limit): the storyboard is saved.
+    const paused = pausedText(answer, "storyboard");
+    setProblem({ message: answer.code === "STALE_VERSION" ? CLIENT_MESSAGES.STALE : (paused ?? answer.message), stale: answer.code === "STALE_VERSION" });
   }
 
   /** D3: the changed blocks of one scene, saved as ONE new version (all or nothing). */

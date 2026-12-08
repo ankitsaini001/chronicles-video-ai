@@ -1,18 +1,22 @@
 import {
+  aiWorkPause,
   API_RATE_LIMITS,
   approveAndGenerate,
+  approveLimitCheck,
   assertLanguageEnabled,
   getLatestPlanJob,
   getLatestReviseJob,
   getOwnedProject,
   IdempotencyLockLostError,
   ProjectActionError,
+  readAppLimits,
   StoryboardApprovalBodySchema,
   toJobResource,
   toProjectResource,
   toStoryboardApprovalResource,
   type ApproveAndGenerateResult,
 } from "@bytereel/db";
+import { pauseProblem } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem, ApiResult } from "@/lib/api/v1";
 import { toApiProblem } from "@/lib/plan/api";
@@ -35,6 +39,9 @@ import { assertGenerateReady } from "@/lib/video/api";
 // Errors: 404 · 409 STALE_VERSION · 409 APPROVAL_STALE · 422 PLAN_INVALID · 409 INVALID_STATE ·
 // 409 JOB_ALREADY_RUNNING · 422 LANGUAGE_UNAVAILABLE · 429 QUOTA_EXCEEDED (videos_per_day,
 // voice_characters_per_month) · 503 SPEND_CEILING (the app's monthly voice characters).
+// F36: after the language, maintenance mode and the app's daily limits (503 MAINTENANCE / SPEND_CEILING
+// "Video generation is paused for today"), unless approving reuses this version's existing video (that
+// costs nothing, so it is never refused, the same rule as the storyboard's pre-check).
 
 export async function POST(request: Request, { params }: { params: Promise<{ projectId: string }> }): Promise<Response> {
   const { projectId } = await params;
@@ -52,9 +59,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
       } catch (error) {
         toApiProblem(error);
       }
+      const pause = await aiWorkPause(db);
+      if (pause) {
+        const reuse =
+          /^[0-9a-f]{24}$/.test(body.planVersionId) &&
+          owned.currentPlanVersionId?.toHexString() === body.planVersionId &&
+          (await approveLimitCheck(db, { ownerId: owned.ownerId, projectId: owned._id, planVersionId: owned.currentPlanVersionId, timezone: user.timezone, scenes: null })).path === "reuse";
+        if (!reuse) throw pauseProblem(pause);
+      }
       const voice = assertGenerateReady();
       // The project's newest jobs (read first), so the answer's `allowedActions` match C3's.
-      const related = { latestPlanJob: await getLatestPlanJob(db, owned._id), latestReviseJob: await getLatestReviseJob(db, owned._id) };
+      const related = {
+        latestPlanJob: await getLatestPlanJob(db, owned._id),
+        latestReviseJob: await getLatestReviseJob(db, owned._id),
+        planRequestLimit: (await readAppLimits(db)).planRequestsPerProject,
+      };
       const answer = (out: ApproveAndGenerateResult) => ({
         approval: toStoryboardApprovalResource(out.approval),
         job: toJobResource(out.job),

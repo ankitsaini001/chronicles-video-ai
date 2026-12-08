@@ -1,5 +1,6 @@
-import { approveLimitCheck, limitShortReason, narrationCost, type ApprovePath, type NarrationCost, type ProjectDocument, type StoredPlan, type VoiceScene } from "@bytereel/db";
+import { aiWorkPause, approveLimitCheck, limitShortReason, narrationCost, type ApprovePath, type NarrationCost, type ProjectDocument, type StoredPlan, type VoiceScene } from "@bytereel/db";
 import type { Db, ObjectId } from "mongodb";
+import { pausedText } from "../paused-messages";
 import { voiceEstimatorFor, voiceSetupFromEnv } from "./voice";
 
 // F26 (server only): what a new video of this storyboard would record. The SAME rule D8 and E2 check
@@ -9,6 +10,8 @@ import { voiceEstimatorFor, voiceSetupFromEnv } from "./voice";
 // then left out; approving says what is missing).
 // F27: and whether approving would be refused by a limit right now (approveLimitCheck: the same
 // functions and order as D8), so the storyboard can say why and grey out Approve before the click.
+// F36: also when new work is paused (maintenance mode, the app's daily limits; D8 refuses it with 503)
+// unless approving reuses this version's existing video (free, never refused).
 
 /** The recordings this plan needs (one per scene), or null when the voice isn't set up on this server. */
 export function voiceScenesFor(plan: StoredPlan, env: NodeJS.ProcessEnv = process.env): VoiceScene[] | null {
@@ -43,5 +46,10 @@ export async function approveLimitFor(
     ...(input.now ? { now: input.now } : {}),
   });
   const refusal = check.refusal ? { message: check.refusal.message, short: limitShortReason(check.refusal) } : null;
-  return { path: check.path, refusal };
+  if (refusal || check.path === "reuse") return { path: check.path, refusal };
+  const pause = await aiWorkPause(db, input.now);
+  if (!pause) return { path: check.path, refusal: null };
+  const details = pause.code === "SPEND_CEILING" ? { ceiling: pause.ceiling } : {};
+  const message = pausedText({ code: pause.code, message: pause.message, details }, "storyboard") ?? pause.message;
+  return { path: check.path, refusal: { message, short: pause.code === "MAINTENANCE" ? "Maintenance in progress." : "Paused for today." } };
 }

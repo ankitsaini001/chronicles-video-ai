@@ -182,6 +182,8 @@ function fakeDb(handlers: Record<string, (...args: any[]) => unknown>) {
       {
         get: (_t, method: string) => (...args: any[]) => {
           const key = `${name}.${method}`;
+          // F36: no settings document = the default limits; the read itself is not part of what a test checks.
+          if (key === "settings.findOne" && !handlers[key]) return Promise.resolve(null);
           calls.push({ name: key, args });
           const handler = handlers[key];
           if (!handler) throw new Error(`unexpected ${key}`);

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { type Db, ObjectId } from "mongodb";
 import { z } from "zod";
+import { readAppLimits } from "./app-limits";
 import { finishIdempotencyInTransaction, type IdempotencyLock } from "./idempotency";
 import { cleanIdeaText } from "./idea-text";
 import { isLanguageEnabled, languageUnavailableMessage } from "./languages";
-import { getJob, JOB_SCHEMA_VERSION, JOBS_COLLECTION, PLAN_ERROR_RETRYABLE, PLAN_STAGES, retryEventId, type JobDocument, type PlanCheckpoint, type PlanJobErrorCode } from "./jobs";
+import { getJob, JOB_SCHEMA_VERSION, JOBS_COLLECTION, PLAN_ERROR_RETRYABLE, PLAN_STAGES, retryEventId, type RetryHook, type JobDocument, type PlanCheckpoint, type PlanJobErrorCode } from "./jobs";
 import type { PlanJobContext, ValidPlanToSave } from "./plan-jobs";
 import { decodeCursor, diffScenes, encodeCursor, InvalidCursorError, PLAN_VERSION_SCHEMA_VERSION, PLAN_VERSIONS_COLLECTION, type PlanVersionDocument, type SceneDiff } from "./plan-versions";
 import { JOB_NOTIFICATIONS, notifyProject } from "./notifications";
@@ -74,6 +75,11 @@ export const REVISE_MESSAGES = {
   LANGUAGE_UNAVAILABLE: languageUnavailableMessage(),
   INTERNAL: "Something went wrong on our side. Please try again.",
 } as const;
+
+/** F36: the "reached N changes" sentence for the AI requests per project set in Admin → Settings (20 by default). */
+export function reviseQuotaMessage(limit: number): string {
+  return `This project has reached ${limit} changes. Start a new project to keep going.`;
+}
 
 /** The progress line while the AI works on a change ("Updating scene 3…" for one scene). */
 export function reviseProgressMessage(sceneNumber: number | null): string {
@@ -153,10 +159,10 @@ export const reviseJobKey = (revisionId: ObjectId) => `rev:${revisionId.toHexStr
 /** D5 `stage: video` when the storyboard already has changes the video doesn't show (F26). */
 export const VIDEO_STAGE_NOT_READY = "Your storyboard has changes that aren't in the video yet. Ask for changes on the storyboard.";
 
-const QUOTA = (used: number) =>
-  new ProjectActionError("QUOTA_EXCEEDED", REVISE_MESSAGES.QUOTA_EXCEEDED, {
+const QUOTA = (used: number, limit: number) =>
+  new ProjectActionError("QUOTA_EXCEEDED", reviseQuotaMessage(limit), {
     quota: "plan_requests_per_project",
-    limit: USAGE_LIMITS.planRequestsPerProject,
+    limit,
     used,
     resetsAt: null,
   });
@@ -210,7 +216,8 @@ export async function requestRevision(
       if (body.sceneId && sceneIndex < 0) {
         throw new ProjectActionError("INVALID_INPUT", "Please reload the page and try again.", { issues: [{ path: "sceneId", message: "is not a scene of this storyboard" }] });
       }
-      if (project.planRequestCount >= USAGE_LIMITS.planRequestsPerProject) throw QUOTA(project.planRequestCount);
+      const { planRequestsPerProject } = await readAppLimits(db, session);
+      if (project.planRequestCount >= planRequestsPerProject) throw QUOTA(project.planRequestCount, planRequestsPerProject);
 
       const revisionId = new ObjectId();
       const jobId = new ObjectId();
@@ -263,7 +270,7 @@ export async function requestRevision(
       await db.collection<RevisionDocument>(REVISIONS_COLLECTION).insertOne(revision, { session });
       await db.collection<JobDocument>(JOBS_COLLECTION).insertOne(job, { session });
       const updated = await db.collection<ProjectDocument>(PROJECTS_COLLECTION).findOneAndUpdate(
-        { _id: project._id, stateVersion: project.stateVersion, activeJobId: null, planRequestCount: { $lt: USAGE_LIMITS.planRequestsPerProject } },
+        { _id: project._id, stateVersion: project.stateVersion, activeJobId: null, planRequestCount: { $lt: planRequestsPerProject } },
         { $set: { activeJobId: jobId, updatedAt: now }, $inc: { stateVersion: 1 } },
         { session, returnDocument: "after" },
       );
@@ -482,7 +489,7 @@ export async function failReviseJob(
   input: { jobId: ObjectId; attempt?: number; code: PlanJobErrorCode; stage: "plan" | "validate"; detail?: string; staleBefore?: Date; queuedBefore?: Date; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
-  const message = REVISE_MESSAGES[input.code];
+  const message = input.code === "QUOTA_EXCEEDED" ? reviseQuotaMessage((await readAppLimits(db)).planRequestsPerProject) : REVISE_MESSAGES[input.code];
   const session = db.client.startSession();
   let failed = false;
   try {
@@ -543,6 +550,8 @@ export function failedChangeFor(
   project: Pick<ProjectDocument, "state" | "activeJobId" | "language" | "planRequestCount" | "currentPlanVersionId">,
   job: JobDocument | null | undefined,
   newestRevision: { jobId: string } | undefined,
+  /** F36: the AI requests per project from Admin → Settings. */
+  planRequestLimit: number = USAGE_LIMITS.planRequestsPerProject,
 ): { id: string; message: string; canRetry: boolean } | null {
   if (!job || job.type !== "revise" || job.state !== "failed" || !job.error) return null;
   if (newestRevision?.jobId !== job._id.toHexString()) return null;
@@ -552,7 +561,7 @@ export function failedChangeFor(
     project.activeJobId === null &&
     STORYBOARD_EDIT_STATES.includes(project.state) &&
     isLanguageEnabled(project.language) &&
-    project.planRequestCount < USAGE_LIMITS.planRequestsPerProject &&
+    project.planRequestCount < planRequestLimit &&
     project.currentPlanVersionId !== null &&
     job.inputRef.planVersionId?.equals(project.currentPlanVersionId) === true;
   return { id: job._id.toHexString(), message: job.error.message, canRetry };
@@ -567,7 +576,7 @@ export function failedChangeFor(
  */
 export async function retryReviseJob(
   db: Db,
-  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; now?: Date },
+  input: { ownerId: string; jobId: string; idempotencyLock?: IdempotencyLock | null; respond: (job: JobDocument) => { status: number; body: unknown }; alsoInTransaction?: RetryHook; now?: Date },
 ): Promise<JobDocument> {
   const now = input.now ?? new Date();
   if (!/^[0-9a-f]{24}$/.test(input.jobId) || !/^[0-9a-f]{24}$/.test(input.ownerId)) throw new ProjectActionError("NOT_FOUND", "We couldn't find this job.");
@@ -592,10 +601,11 @@ export async function retryReviseJob(
       if (!STORYBOARD_EDIT_STATES.includes(project.state) || !job.inputRef.planVersionId || !project.currentPlanVersionId?.equals(job.inputRef.planVersionId)) {
         throw new ProjectActionError("INVALID_STATE", "The storyboard changed since this request. Please ask again.", { reason: "storyboard_changed" });
       }
-      if (project.planRequestCount >= USAGE_LIMITS.planRequestsPerProject) throw QUOTA(project.planRequestCount);
+      const { planRequestsPerProject } = await readAppLimits(db, session);
+      if (project.planRequestCount >= planRequestsPerProject) throw QUOTA(project.planRequestCount, planRequestsPerProject);
       const attempt = job.attempt + 1;
       const moved = await projects.updateOne(
-        { _id: project._id, activeJobId: null, stateVersion: project.stateVersion, currentPlanVersionId: job.inputRef.planVersionId, planRequestCount: { $lt: USAGE_LIMITS.planRequestsPerProject } },
+        { _id: project._id, activeJobId: null, stateVersion: project.stateVersion, currentPlanVersionId: job.inputRef.planVersionId, planRequestCount: { $lt: planRequestsPerProject } },
         { $set: { activeJobId: job._id, updatedAt: now }, $inc: { stateVersion: 1 } },
         { session },
       );
@@ -627,6 +637,8 @@ export async function retryReviseJob(
       if (job.inputRef.revisionId) {
         await db.collection<RevisionDocument>(REVISIONS_COLLECTION).updateOne({ _id: job.inputRef.revisionId }, { $set: { status: "pending", updatedAt: now } }, { session });
       }
+      // F36 (I9): the admin's retry writes its audit row in the same transaction.
+      await input.alsoInTransaction?.(session, updated);
       if (input.idempotencyLock) {
         const answer = input.respond(updated);
         await finishIdempotencyInTransaction(db, input.idempotencyLock, answer.status, answer.body, session);

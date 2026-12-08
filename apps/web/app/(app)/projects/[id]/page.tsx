@@ -1,4 +1,5 @@
 import { allowedActionsFor, currentStepOf, displayStateOf, getDb, IDEA_LIMITS, isLanguageEnabled, LANGUAGE_NAMES, readDbConfig, USAGE_LIMITS } from "@bytereel/db";
+// F36: the AI requests per project come from Admin → Settings (loadProjectWithJobs reads them; USAGE_LIMITS is the default).
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -88,8 +89,8 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
               jobId={latestPlanJob ? latestPlanJob._id.toHexString() : null}
               progress={activeJob ? { percent: activeJob.progress.percent, message: activeJob.progress.message } : null}
               lastError={project.lastError ? { code: project.lastError.code, message: project.lastError.message } : null}
-              allowedActions={allowedActionsFor(project, latestPlanJob)}
-              requestsUsedUp={project.planRequestCount >= USAGE_LIMITS.planRequestsPerProject}
+              allowedActions={allowedActionsFor(project, latestPlanJob, undefined, { planRequestLimit: loaded.planRequestLimit ?? USAGE_LIMITS.planRequestsPerProject })}
+              requestsUsedUp={project.planRequestCount >= (loaded.planRequestLimit ?? USAGE_LIMITS.planRequestsPerProject)}
               queuedAt={activeJob ? activeJob.queuedAt.toISOString() : null}
               idea={{ text: project.input.text, ...IDEA_LIMITS[project.input.type] }}
               unavailableNote={

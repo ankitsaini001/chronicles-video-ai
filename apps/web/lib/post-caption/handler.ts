@@ -1,6 +1,6 @@
 import { hasCaptionText, USAGE_LIMITS, type CaptionDraftBody, type CaptionDraftResource, type CaptionRequestCount, type CaptionSuggestionBody } from "@bytereel/db";
 import { isLanguageEnabled, languageUnavailableMessage, type Language } from "@bytereel/db/languages";
-import { joinPostCaption, POST_CAPTION_MESSAGES } from "@bytereel/db/post-caption";
+import { captionQuotaMessage, joinPostCaption, POST_CAPTION_MESSAGES } from "@bytereel/db/post-caption";
 import { PostCaptionError, suggestPostCaption, type PostCaptionInput, type PostCaptionScript, type PostCaptionUsageSink, type TokenUsage } from "@bytereel/pipeline/post-caption";
 import { GEMINI_FREE_TIER_COST_INR } from "../ai-costs";
 import { ApiProblem } from "../api/v1";
@@ -46,6 +46,8 @@ export type AiSaveResult = { applied: boolean; draft: CaptionDraftResource } | n
 
 export interface CaptionSuggestionDeps {
   load: () => Promise<CaptionTarget | null>;
+  /** F36: throws 503 MAINTENANCE / SPEND_CEILING when new AI work is paused (lib/api/ai-pause.ts). */
+  checkPause?: () => Promise<void>;
   provider: () => PostCaptionProviderResult;
   /** The atomic count + lease (countCaptionRequest), with the caption as a resource when one exists. */
   countRequest: (renderId: string, onlyIfEmpty: boolean) => Promise<CaptionRequestCountResult>;
@@ -86,6 +88,8 @@ export async function runCaptionSuggestion(context: { body: CaptionSuggestionBod
   if (!target.instagramActive) throw new ApiProblem(409, "INSTAGRAM_NOT_CONNECTED", POST_CAPTION_MESSAGES.NOT_CONNECTED);
   // An empty saved box (whitespace only) counts as "no caption": the first suggestion may fill it.
   if (onlyIfEmpty && target.draft && hasCaptionText(target.draft)) throw draftExists(target.draft);
+  // F36: maintenance mode / the app's daily limits, before the count and Gemini.
+  await deps.checkPause?.();
 
   const ai = deps.provider();
   if (!ai.ok) throw new Error(`Caption suggestions are not set up: ${ai.problem}`);
@@ -94,7 +98,9 @@ export async function runCaptionSuggestion(context: { body: CaptionSuggestionBod
   const counted = await deps.countRequest(renderId, onlyIfEmpty);
   if (!counted.ok) {
     if (counted.reason === "quota") {
-      throw new ApiProblem(429, "QUOTA_EXCEEDED", POST_CAPTION_MESSAGES.QUOTA_EXCEEDED, { quota: "plan_requests_per_project", limit: USAGE_LIMITS.planRequestsPerProject, used: counted.used, resetsAt: null });
+      // F36: the limit the count used (Admin → Settings).
+      const limit = counted.limit ?? USAGE_LIMITS.planRequestsPerProject;
+      throw new ApiProblem(429, "QUOTA_EXCEEDED", captionQuotaMessage(limit), { quota: "plan_requests_per_project", limit, used: counted.used, resetsAt: null });
     }
     if (counted.reason === "draft_exists") throw draftExists(counted.draft);
     if (counted.reason === "in_progress") throw new ApiProblem(409, "INVALID_STATE", POST_CAPTION_MESSAGES.IN_PROGRESS, { reason: "suggestion_in_progress" });

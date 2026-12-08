@@ -804,7 +804,7 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 
 **Rules:** append-only. No automatic expiry in V1. On account deletion the entries are **anonymized**, not deleted (§6.7).
 **As built (F34):** admin changes (founder decision: changes, not page views): `allowlist.added` / `allowlist.removed` (`actorId` = the admin, `subject: { type: "allowlist", id }`, no email), `user.suspended` (`data.reason`), `user.reactivated`, `account.restored` (`data.via: "admin"` with the admin or manager as `actorId`, or `"ops_cli"` with `actorId: null`), `user.role_changed` (I16, F34 round 2: `actorId` = the admin, `data: { from, to }` with the roles `creator` / `manager` / `admin`, no email; only when the role really changes), `user.made_admin` (`actorId: null`, `data.via: "ops_cli"`); `subject: { type: "user", id }` for the user actions. `actorId` is whoever made the change, a manager too (managers can do every change except the role). The admin page reads the latest `user.suspended` entry of a user (I5) without an index (a small collection, read for one user at a time).
-**As built (F35, settings):** `settings.updated` (I12; `actorId` = the admin, `subject: { type: "settings", id: "global" }`, `data: { from: { emails: {…} }, to: { emails: {…} } }` with only the changed fields).
+**As built (F35, settings):** `settings.updated` (I12; `actorId` = the admin, `subject: { type: "settings", id: "global" }`, `data: { from: { emails: {…} }, to: { emails: {…} } }` with only the changed fields). **F36:** the same entry for every section (`from: { limits: { videosPerUserPerDay: 3 } }, to: { limits: { videosPerUserPerDay: 4 } }`, only changed fields), and `admin.job_retried` (I9; `actorId` = the admin, `subject: { type: "job", id }`, `data: { ownerId, projectId, jobType, attempt }` with the attempt the retry starts), written in the retry's own transaction.
 **As built (F35):** `user.password_reset_email_sent` (`actorId: null`, the email was asked for anonymously; no address, no token), `user.password_reset_link_created` (I7, `actorId` = the admin, no token) and `user.password_reset` (A6, `actorId` = the user, `data.via: "email" | "admin"`); `subject: { type: "user", id }`.
 **As built (F28):** also `instagram.connected` and `instagram.disconnected` (`subject: { type: "instagramConnection", id }`, no token). **As built (F20):** the first entry type is `storyboard.approved` (`subject: { type: "planVersion", id }`, `data: { projectId, approvalId }`), written in the D8 transaction. Created in F20.
 
@@ -859,6 +859,35 @@ A C7 brainstorm call (F14) has no `projectId`/`jobId`:
 - **No cache** (unlike the 60 s planned above): A7 is rare and rate limited, so it reads the document on every request and a save applies at once. F36 may add the cache when hotter paths (every generation) read it.
 - **Saving (I12):** ONE transaction: the conditional write on `version` (the version the page read → +1; the first save inserts `version: 1`; two first saves at the same moment: the second one's insert hits a write conflict inside its transaction, MongoDB retries it, the retry reads version 1 ≠ the expected 0 → `409 STALE_VERSION`) + audit `settings.updated` (§4.16). Another admin's save in between → `409 STALE_VERSION`. The same values → nothing written, no audit.
 - The per-IP limit of A7 (10 / hour) is fixed in code, not a setting.
+
+**As built (F36, founder 2026-12-04/07): `maintenance`, `limits` and `ceilings`** join `emails` in the same document (no migration: a section never saved reads as its defaults). `models` and `voices` stay in `.env` (founder decision 1), and `ceilings.sandboxRenderMinutesPerDay` is not built (renders run on the founder's server).
+```js
+{
+  _id: "global",
+  version: 5,
+  emails: { resetPerAddressPerDay: 3, resetPerDayApp: 50 },
+  maintenance: { active: false, message: null },
+  limits: { videosPerUserPerDay: 3, projectsPerUserPerDay: 5, planRequestsPerProject: 20, voiceCharactersPerUserPerMonth: 3000 },
+  ceilings: { elevenLabsCharactersPerMonth: 9000, geminiRequestsPerDay: 400, spendInrPerDay: 100 },
+  updatedAt: ISODate("2026-12-07T10:00:00.000Z"),
+  updatedBy: ObjectId("67330a009f1e4b2a7c0d0001")
+}
+```
+| Field | Type | Meaning | Default |
+|---|---|---|---|
+| `maintenance.active` | bool | On: every signed-in page shows the banner, and NEW AI / video work is refused (`503 MAINTENANCE`: C2, D5, D8, E2, C7, H1, I9) for everyone, staff included; viewing, downloading, publishing and caption fixes keep working | false |
+| `maintenance.message` | string ≤ 300 or null | The admin's optional text in the banner (trimmed; empty → null) | null |
+| `limits.videosPerUserPerDay` | int 0–50 | Videos a creator may start per day (their timezone) | 3 |
+| `limits.projectsPerUserPerDay` | int 0–100 | Projects a creator may create per day | 5 |
+| `limits.planRequestsPerProject` | int 1–200 | AI requests per project (storyboards, changes, AI captions together; never resets) | 20 |
+| `limits.voiceCharactersPerUserPerMonth` | int 0–1,000,000 | Voice characters a creator may use per month | 3,000 |
+| `ceilings.elevenLabsCharactersPerMonth` | int 0–1,000,000 | Voice characters for the whole app per UTC month (was the constant `APP_VOICE_CHARACTERS_PER_MONTH`, still the default) | 9,000 |
+| `ceilings.geminiRequestsPerDay` | int 0–100,000 | Gemini requests for the whole app per India day, counted from `providerUsage` | 400 |
+| `ceilings.spendInrPerDay` | int 0–100,000 | Rupees for the whole app per India day (the sum of `providerUsage.estCostInr`) | 100 |
+
+- **Read on every check, no cache** (`readSettings` by `_id`; `readAppLimits` in `packages/db/src/app-limits.ts`): C2, D5, D8, E2, H1 and the workers' quota messages read the limits (inside their transaction where they count), so a save applies to the next request. One small read by `_id`; a cache can come later if it ever shows up in timings. Brainstorms a day (30) stay a fixed constant. `USAGE_LIMITS` / `APP_VOICE_CHARACTERS_PER_MONTH` remain only as the defaults.
+- Lowering a limit below today's use just means it is reached (nothing is undone). A ceiling of 0 pauses new AI / video work at once.
+- The daily app limits are a check before the work starts, not a reservation: requests already past it can go slightly over (API.md §10.2).
 
 **Indexes:** none needed (one document).
 
@@ -1602,7 +1631,7 @@ A collection appears in Atlas the first time something is written to it (or when
 | F32 | `notifications` read by the bell (B5/B6) and new kinds written by the job endings; `instagramConnections` renewed daily (`accessToken`, `tokenExpiresAt`, `lastRefreshedAt`; `status: "expired"` when the token dies); `auditLogs` `instagram.token_refreshed` / `instagram.token_expired`. Index: `npm run db -- indexes --feature F32 --apply` (the 30-day TTL on `notifications.createdAt`) |
 | F33 | `deletionRequests` (account deletion), `deletionLog` (anonymous record written after the 30 days) |
 | F35 | `verification` (reset links) |
-| F36 | `settings` edits from the admin page |
+| F36 | `settings` edits from the admin page: `maintenance`, `limits`, `ceilings` (as built, §4.17); `auditLogs` `admin.job_retried`; no new index (the daily app limits count `providerUsage` with `provider_at` / `at`, the Jobs list uses `jobs` `state_updatedAt`) |
 | F37 | `deletionRequests` (Meta requests) |
 
 ---

@@ -4,6 +4,7 @@ import { cleanIdeaText } from "@bytereel/db/idea-text";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, cn } from "@/components/ui";
+import { pausedText } from "@/lib/paused-messages";
 
 // The storyboard job on the project page (F15, API.md §8): while the AI writes the storyboard it
 // polls C6 every 2 s (every 15 s while the tab is hidden; it stops when the job ends or the page is
@@ -41,7 +42,7 @@ const MESSAGES = {
   INTERNAL: "Something went wrong on our side. Please try again.",
 } as const;
 
-type ApiError = { error?: { code?: string; message?: string; details?: { issues?: { path?: string; message?: string }[] } } };
+type ApiError = { error?: { code?: string; message?: string; details?: { issues?: { path?: string; message?: string }[]; ceiling?: string } } };
 type Status = { state?: string; pollAfterMs?: number | null; activeJob?: { progress?: { percent?: number; message?: string } } | null };
 
 function newIdempotencyKey(): string {
@@ -184,7 +185,8 @@ function Failed({ projectId, stateVersion, jobId, lastError, allowedActions, req
     const json = (await response.json().catch(() => ({}))) as ApiError;
     if (response.status < 500 && json.error?.code !== "IDEMPOTENCY_IN_PROGRESS") retryKey.current = null;
     if (response.status === 401) window.location.assign("/login");
-    setError(response.status >= 500 ? MESSAGES.INTERNAL : (json.error?.message ?? MESSAGES.INTERNAL));
+    // F36: new work is paused (maintenance mode, the app's daily limit): the idea is saved, come back later.
+    setError(pausedText(json.error ?? {}, "plan") ?? (response.status >= 500 ? MESSAGES.INTERNAL : (json.error?.message ?? MESSAGES.INTERNAL)));
     return false;
   }
 

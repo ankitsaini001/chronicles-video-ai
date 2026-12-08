@@ -57,7 +57,7 @@ export type ProjectStatusResource = {
 };
 
 /** C3 `Project` (API.md §11.3) with its active job embedded. */
-export function toProjectResourceOf({ project, activeJob, latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost }: ProjectWithJobs): ProjectResource {
+export function toProjectResourceOf({ project, activeJob, latestPlanJob, latestReviseJob, latestGenerateJob, latestCaptionJob, latestPost, planRequestLimit }: ProjectWithJobs): ProjectResource {
   const active = activeJob && project.activeJobId?.equals(activeJob._id) ? activeJob : null;
   return toProjectResource(project, {
     activeJob: active,
@@ -66,6 +66,7 @@ export function toProjectResourceOf({ project, activeJob, latestPlanJob, latestR
     latestGenerateJob: latestGenerateJob ?? null,
     latestCaptionJob: latestCaptionJob ?? null,
     latestPost: latestPost ?? null,
+    ...(planRequestLimit !== undefined ? { planRequestLimit } : {}),
   });
 }
 

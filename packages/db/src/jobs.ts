@@ -54,6 +54,11 @@ export const JOB_MESSAGES = {
   INTERNAL: "Something went wrong on our side. Please try again.",
 } as const;
 
+/** F36: the "reached N storyboard requests" sentence for the limit set in Admin → Settings (20 by default). */
+export function planQuotaMessage(limit: number): string {
+  return `This project has reached ${limit} storyboard requests. Start a new project to keep going.`;
+}
+
 /** Which failures may be retried as they are (E2 without editing the idea). A safety refusal needs a new idea. */
 export const PLAN_ERROR_RETRYABLE: Record<PlanJobErrorCode, boolean> = {
   PROVIDER_BUSY: true,
@@ -158,6 +163,9 @@ export interface JobDocument {
   startedAt: Date | null;
   finishedAt: Date | null;
 }
+
+/** F36 (I9): extra writes a retry makes inside its own transaction (the admin's audit row), after the job was re-queued. */
+export type RetryHook = (session: ClientSession, job: JobDocument) => Promise<void>;
 
 /** The `Job` resource (API.md §8.2). */
 export type JobResource = {
