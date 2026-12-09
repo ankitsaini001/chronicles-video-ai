@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { apiSend } from "@/components/storyboard/client";
 import { cn } from "@/components/ui";
@@ -14,7 +15,8 @@ import { AdminCard, inputClass, Notice } from "./AdminUi";
 // Gemini requests a day, spend in ₹ a day, each with today's use). Models and voices stay in .env.
 // ONE Save for the whole page: it sends every section with the version the page read; another admin's save
 // in between → "Settings were changed by someone else. Reload and try again." with Reload settings. Every
-// check reads the settings directly (no cache), so a save applies to the next request ("Saved.").
+// check reads the settings directly (no cache), so a save applies to the next request ("Saved."); the page's
+// server part is then refreshed, so the maintenance banner appears or goes away at once (review N6).
 // Focus (F35 review N2): after a save, the result message; after a stale save, the Reload button; after
 // another problem, the problem message; after a field error, the first wrong field.
 
@@ -79,6 +81,7 @@ const Card = ({ title, intro, testId, children }: { title: string; intro: string
 );
 
 export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView; ranges: SettingsRanges }) {
+  const router = useRouter();
   const [settings, setSettings] = useState(initial);
   const [values, setValues] = useState<Values>(valuesOf(initial));
   const [maintenanceOn, setMaintenanceOn] = useState(initial.maintenance.active);
@@ -152,6 +155,8 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
       setValues(valuesOf(answer.json));
       setMessage(answer.json.maintenance.message ?? "");
       setDone("Saved.");
+      // The banner lives in the page's server part (AppShell): show the saved maintenance state now.
+      router.refresh();
       return;
     }
     if (answer.code === "STALE_VERSION") return setProblem({ text: answer.message, stale: true });
@@ -264,7 +269,7 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
               if (errors["maintenance.message"]) setErrors((x) => ({ ...x, "maintenance.message": undefined }));
             }}
             aria-invalid={errors["maintenance.message"] ? true : undefined}
-            aria-describedby="settings-maintenance-message-help"
+            aria-describedby={errors["maintenance.message"] ? "settings-maintenance-message-help settings-maintenance-message-error" : "settings-maintenance-message-help"}
             className={cn(inputClass, "resize-none", errors["maintenance.message"] && "border-danger")}
             data-testid="settings-maintenance-message"
           />
@@ -275,7 +280,7 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
             </span>
           </p>
           {errors["maintenance.message"] && (
-            <p className="text-[13px] text-danger" data-testid="settings-maintenance-message-error">
+            <p id="settings-maintenance-message-error" className="text-[13px] text-danger" data-testid="settings-maintenance-message-error">
               {errors["maintenance.message"]}
             </p>
           )}

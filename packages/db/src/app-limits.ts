@@ -111,7 +111,8 @@ export async function appTodayUsage(db: Db, now: Date = new Date()): Promise<App
     readUsageCount(db, APP_USAGE_OWNER_ID, "appVoiceChars", APP_USAGE_TIMEZONE, now),
     geminiRequestsToday(db, now),
     spendInrToday(db, now),
-    db.collection(RENDERS_COLLECTION).countDocuments({ status: "ready", readyAt: { $gte: from, $lt: to } }),
+    // New videos only: a caption fix renders again with an override set (F25), which is not a new video.
+    db.collection(RENDERS_COLLECTION).countDocuments({ status: "ready", captionOverrideSetId: null, readyAt: { $gte: from, $lt: to } }),
   ]);
   const monthResetsAt = usageCounterPeriod("appVoiceChars", APP_USAGE_TIMEZONE, now).resetsAt.toISOString();
   const day = to.toISOString();

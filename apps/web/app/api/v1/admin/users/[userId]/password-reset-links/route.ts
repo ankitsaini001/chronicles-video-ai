@@ -1,5 +1,5 @@
 import { API_RATE_LIMITS, createAdminResetLink } from "@bytereel/db";
-import { CreateResetLinkBodySchema, toAdminProblem } from "@/lib/admin/api";
+import { EmptyBodySchema, toAdminProblem } from "@/lib/admin/api";
 import { apiRoute } from "@/lib/api/server";
 import { ApiResult } from "@/lib/api/v1";
 import { readAuthConfig } from "@/lib/auth/config";
@@ -19,7 +19,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ use
   return apiRoute({
     access: "admin",
     rateLimit: API_RATE_LIMITS.adminPerUser,
-    body: CreateResetLinkBodySchema,
+    body: EmptyBodySchema,
     handle: async ({ db, user }) => {
       const settings = readAuthConfig(process.env);
       if (!settings.ok) throw new Error("Login settings are missing (BETTER_AUTH_URL).");

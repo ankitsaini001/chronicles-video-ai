@@ -1,9 +1,11 @@
 import {
   API_RATE_LIMITS,
+  assertLanguageEnabled,
   getOwnedProject,
   IdempotencyLockLostError,
   InvalidCursorError,
   listRevisions,
+  ProjectActionError,
   requestRevision,
   RevisionBodySchema,
   toJobResource,
@@ -37,7 +39,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     body: RevisionBodySchema,
     idempotent: true,
     handle: async ({ db, user, body, idempotencyLock }) => {
-      // F36: maintenance mode / the app's daily limits (503), before anything is saved.
+      // The project and the language switch first (a clear 404 / 422; both are checked again inside the
+      // transaction), then F36's maintenance mode / the app's daily limits (503), before anything is saved.
+      const owned = await getOwnedProject(db, user.id, projectId);
+      if (!owned) return toApiProblem(new ProjectActionError("NOT_FOUND", "We couldn't find this project."));
+      try {
+        assertLanguageEnabled(owned.language);
+      } catch (error) {
+        return toApiProblem(error);
+      }
       await assertAiWorkAllowed(db);
       assertPlanJobsReady();
       let created;

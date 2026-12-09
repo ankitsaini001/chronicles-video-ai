@@ -114,7 +114,7 @@ export type ProjectWithJobs = {
   /** F30: the project's newest post. */
   latestPost?: PostDocument | null;
   /** F36: the AI requests per project from Admin → Settings (for `allowedActions` and "requests used up"). */
-  planRequestLimit?: number;
+  planRequestLimit: number;
 };
 
 /** The owner's project with its active job (stuck-job rule applied), its newest plan, revise, video and caption jobs, and (F30) its newest post, or null. */

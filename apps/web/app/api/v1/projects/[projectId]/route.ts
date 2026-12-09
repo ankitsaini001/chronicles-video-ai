@@ -65,7 +65,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ p
       }
       try {
         const project = await archiveProject(db, { ownerId: user.id, projectId, expectedStateVersion });
-        return toProjectResource(project, { latestPlanJob: await getLatestPlanJob(db, project._id) });
+        return toProjectResource(project, { latestPlanJob: await getLatestPlanJob(db, project._id), planRequestLimit: (await readAppLimits(db)).planRequestsPerProject });
       } catch (error) {
         return toApiProblem(error);
       }

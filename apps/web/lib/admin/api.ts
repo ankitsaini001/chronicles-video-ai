@@ -11,6 +11,7 @@ import {
   isCostProvider,
   LIMIT_SETTINGS_RANGES,
   MAINTENANCE_MESSAGE_MAX,
+  ProjectActionError,
   SUSPEND_REASON_MAX,
   USER_ROLES,
   type AdminJobFilter,
@@ -144,8 +145,25 @@ export function jobsQuery(url: URL): { filter: AdminJobFilter; type: (typeof ADM
   return { ...page, filter: filter as AdminJobFilter, type: type ? (type as (typeof ADMIN_JOB_TYPES)[number]) : null };
 }
 
-/** I7 body (F35): nothing (`{}`); any field is refused. I9 (F36) too. */
-export const CreateResetLinkBodySchema = z.strictObject({});
+/** An empty body (`{}`); any field is refused. I7 (F35) and I9 (F36). */
+export const EmptyBodySchema = z.strictObject({});
+
+/**
+ * I9 (review N10): the retry functions speak to the creator ("This project changed in another tab,
+ * refresh."). When the admin's Retry loses a race with the creator (or another admin), the same code
+ * with a message in admin words.
+ */
+export const ADMIN_RETRY_RACE = {
+  STALE_VERSION: "This project changed while you were retrying it (the creator may have just done something). Refresh the list and try again.",
+  JOB_ALREADY_RUNNING: "This project already has a job running (the creator or another admin may have just started it). Refresh the list.",
+} as const;
+
+export function adminRetryError(error: unknown): unknown {
+  if (error instanceof ProjectActionError && (error.code === "STALE_VERSION" || error.code === "JOB_ALREADY_RUNNING")) {
+    return new ProjectActionError(error.code, ADMIN_RETRY_RACE[error.code], error.details);
+  }
+  return error;
+}
 
 const STATUS: Record<AdminActionError["code"], number> = { NOT_FOUND: 404, ALREADY_EXISTS: 409, INVALID_STATE: 409, INVALID_INPUT: 400 };
 

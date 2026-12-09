@@ -6,6 +6,7 @@ import {
   IdempotencyLockLostError,
   InvalidCursorError,
   listProjectPosts,
+  readAppLimits,
   toJobResource,
   toPostResource,
   toProjectResource,
@@ -42,11 +43,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     idempotent: true,
     handle: async ({ db, user, body, idempotencyLock }) => {
       assertPublishReady();
+      // F36: for the answer's `allowedActions` (read before, the answer is saved inside the transaction).
+      const { planRequestsPerProject } = await readAppLimits(db);
       const answer = (out: ApprovePostResult) => ({
         post: toPostResource(out.post),
         job: toJobResource(out.job),
         // `activeJob` stays null in `project`: the full job is returned next to it (like D8).
-        project: toProjectResource(out.project, { activeJob: out.job, embedActiveJob: false, latestPost: out.post }),
+        project: toProjectResource(out.project, { activeJob: out.job, embedActiveJob: false, latestPost: out.post, planRequestLimit: planRequestsPerProject }),
       });
       let out: ApprovePostResult;
       try {

@@ -90,6 +90,7 @@ function setup(options: { target?: CaptionTarget | null; script?: Array<string |
   const saved: string[] = [];
   const logs: string[] = [];
   const deps: CaptionSuggestionDeps = {
+    checkPause: vi.fn(async () => {}),
     load: vi.fn(async () => (options.target === undefined ? target() : options.target)),
     provider: vi.fn(() => (options.providerOk === false ? { ok: false as const, problem: "GEMINI_API_KEY is missing." } : { ok: true as const, provider: gemini, fake: false })),
     countRequest: vi.fn(async (): Promise<CaptionRequestCountResult> => options.count ?? { ok: true as const, used: 3, leaseId: "lease-1" }),
@@ -553,6 +554,7 @@ function liveSetup(project: Doc, script: Array<string | Error> = []) {
     return generate(request);
   });
   const deps: CaptionSuggestionDeps = {
+    checkPause: async () => {},
     load: async () => {
       const doc = store.docs[0]!;
       return { ...target(), draft: doc.captionDraft ? { text: doc.captionDraft.text, updatedAt: doc.captionDraft.updatedAt.toISOString(), source: doc.captionDraft.source } : null };

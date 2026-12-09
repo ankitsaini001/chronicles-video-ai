@@ -27,7 +27,7 @@ export interface UsageFinish {
 
 export interface BrainstormDeps {
   /** F36: throws 503 MAINTENANCE / SPEND_CEILING when new AI work is paused (lib/api/ai-pause.ts). */
-  checkPause?: () => Promise<void>;
+  checkPause: () => Promise<void>;
   provider: () => BrainstormProviderResult;
   countToday: (user: SessionUser) => Promise<BrainstormCountResult>;
   reserveUsage: (input: { ownerId: string; model: string; estCostInr: number }) => Promise<unknown>;
@@ -53,7 +53,7 @@ export async function runBrainstorm(
   const log = deps.log ?? ((level, message) => console[level](message));
 
   if (!isLanguageEnabled(body.language)) throw new ApiProblem(422, "LANGUAGE_UNAVAILABLE", languageUnavailableMessage(), { language: body.language });
-  await deps.checkPause?.();
+  await deps.checkPause();
 
   const ai = deps.provider();
   // Not set up (missing key/model, or the test switch where it isn't allowed): 500, reason logged.

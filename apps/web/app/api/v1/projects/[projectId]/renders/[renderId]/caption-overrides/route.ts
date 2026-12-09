@@ -5,6 +5,7 @@ import {
   getLatestPlanJob,
   getLatestReviseJob,
   IdempotencyLockLostError,
+  readAppLimits,
   saveCaptionFixes,
   toJobResource,
   toProjectResource,
@@ -51,6 +52,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
         latestPlanJob: await getLatestPlanJob(db, checked.project._id),
         latestReviseJob: await getLatestReviseJob(db, checked.project._id),
         latestGenerateJob: await getLatestGenerateJob(db, checked.project._id),
+        planRequestLimit: (await readAppLimits(db)).planRequestsPerProject,
       };
       const answer = (out: SaveCaptionFixesResult) => ({
         captionOverrideSetId: out.set._id.toHexString(),

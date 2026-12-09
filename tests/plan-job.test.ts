@@ -516,17 +516,17 @@ describe("jobs, projects and limits (pure parts)", () => {
   it("project resource: activeJobType plan while planning; C2 answers 202", () => {
     const job = newPlanJob({ ownerId: OWNER, projectId: PROJECT, project, now: NOW });
     const planning = projectDoc({ activeJobId: job._id });
-    expect(toProjectResource(planning, { activeJob: job, embedActiveJob: false })).toMatchObject({ activeJobType: "plan", activeJobId: job._id.toHexString(), activeJob: null });
-    expect(toProjectResource(planning, { activeJob: job }).activeJob?.id).toBe(job._id.toHexString());
+    expect(toProjectResource(planning, { activeJob: job, embedActiveJob: false, planRequestLimit: 20 })).toMatchObject({ activeJobType: "plan", activeJobId: job._id.toHexString(), activeJob: null });
+    expect(toProjectResource(planning, { activeJob: job, planRequestLimit: 20 }).activeJob?.id).toBe(job._id.toHexString());
     expect(CREATE_PROJECT_STATUS).toBe(202);
   });
 
   it("C6 status: polls while a job is active, stops after it", () => {
     const job = newPlanJob({ ownerId: OWNER, projectId: PROJECT, project, now: NOW });
-    const planning = toProjectStatus({ project: projectDoc({ activeJobId: job._id }), activeJob: job, latestPlanJob: job });
+    const planning = toProjectStatus({ project: projectDoc({ activeJobId: job._id }), activeJob: job, latestPlanJob: job, planRequestLimit: 20 });
     expect(planning).toMatchObject({ state: "planning", currentStep: "idea", pollAfterMs: 2000, activeJob: { id: job._id.toHexString(), state: "queued" }, latestPost: null });
     const failedJob: JobDocument = { ...job, state: "failed", error: { code: "PROVIDER_BUSY", message: "", retryable: true } };
-    const failed = toProjectStatus({ project: projectDoc({ state: "plan_failed", lastError: { code: "PROVIDER_BUSY", message: "Busy", at: NOW } }), activeJob: null, latestPlanJob: failedJob });
+    const failed = toProjectStatus({ project: projectDoc({ state: "plan_failed", lastError: { code: "PROVIDER_BUSY", message: "Busy", at: NOW } }), activeJob: null, latestPlanJob: failedJob, planRequestLimit: 20 });
     expect(failed).toMatchObject({ pollAfterMs: null, activeJob: null, allowedActions: ["rename", "edit_idea", "retry_job", "archive"], lastError: { code: "PROVIDER_BUSY" } });
   });
 

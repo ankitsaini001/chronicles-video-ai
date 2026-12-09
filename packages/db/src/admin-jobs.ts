@@ -11,14 +11,17 @@ import { POSTS_COLLECTION, type PostDocument } from "./post-approval";
 import { STUCK_JOB_RULES } from "./plan-jobs";
 import { PROJECTS_COLLECTION, STORYBOARD_EDIT_STATES, type ProjectDocument } from "./projects";
 import { canRetryReviseJob } from "./revisions";
+import { DEFAULT_TIMEZONE, isValidTimezone } from "./usage";
 
 // F36 Admin → Jobs (API.md I8, admins only): failed and stuck jobs of every creator, newest first.
 // - Filters: `failed` (default), `stuck` (queued or running with no update for 10 minutes or more; a
 //   scheduled post's job, which sleeps `queued` until its time, is never "stuck"), `recent` (every job).
 //   Optional `type`. Sorted by `updatedAt` desc, `_id` desc; opaque cursors (limit 1–100, 50).
-// - Opening the list first runs the SAME stuck-job rule as the project pages (`settle`, the web app's
-//   refreshJob: checkStuckJob + re-sending a lost start event) on the active jobs that have not moved for
-//   10 minutes (at most 50, oldest first), so a stuck job becomes `failed` and can be retried right away.
+// - Opening the list (the first page only: opening the tab, Refresh, a filter change; never "Load more")
+//   first runs the SAME stuck-job rule as the project pages (`settle`, the web app's refreshJob:
+//   checkStuckJob + re-sending a lost start event) on the active jobs that have not moved for 10 minutes
+//   (at most 50, oldest first; not a scheduled post's sleeping publish job), so a stuck job becomes
+//   `failed` and can be retried right away.
 // - `wasStuck`: the job failed by the stuck-job rule (its stage error says "(stuck-job rule)"; plan, change,
 //   video and caption jobs. A publish job failed by the rule shows the plain "Something went wrong" line and
 //   gets no chip).
@@ -48,6 +51,11 @@ export const ADMIN_STUCK_AFTER_MS = STUCK_JOB_RULES.runningStaleMs;
 export const ADMIN_SETTLE_MAX = 50;
 
 const jobs = (db: Db) => db.collection<JobDocument>(JOBS_COLLECTION);
+
+/** Active jobs with no update since `before`: may be stuck. A scheduled post's publish job sleeps `queued` until its time: waiting, not stuck. */
+function quietJobsFilter(before: Date): Document {
+  return { state: { $in: ["queued", "running"] }, updatedAt: { $lt: before }, $nor: [{ type: "publish", state: "queued" }] };
+}
 
 export function wasStuckJob(job: Pick<JobDocument, "state" | "stages">): boolean {
   return job.state === "failed" && job.stages.some((s) => s.error?.message.includes("stuck-job rule") === true);
@@ -138,7 +146,7 @@ export async function toAdminJobs(db: Db, docs: JobDocument[]): Promise<AdminJob
  */
 export async function settleQuietJobs(db: Db, settle: (job: JobDocument) => Promise<unknown>, now: Date = new Date(), log: (message: string) => void = console.warn): Promise<number> {
   const quiet = await jobs(db)
-    .find({ state: { $in: ["queued", "running"] }, updatedAt: { $lt: new Date(now.getTime() - ADMIN_STUCK_AFTER_MS) } }, { sort: { updatedAt: 1 }, limit: ADMIN_SETTLE_MAX })
+    .find(quietJobsFilter(new Date(now.getTime() - ADMIN_STUCK_AFTER_MS)), { sort: { updatedAt: 1 }, limit: ADMIN_SETTLE_MAX })
     .toArray();
   for (const job of quiet) {
     try {
@@ -150,7 +158,7 @@ export async function settleQuietJobs(db: Db, settle: (job: JobDocument) => Prom
   return quiet.length;
 }
 
-/** I8: the list (after the stuck-job check). */
+/** I8: the list (the first page after the stuck-job check; later pages only read). */
 export async function listAdminJobs(
   db: Db,
   input: { filter?: AdminJobFilter; type?: JobType | null; limit?: number; cursor?: string | null; now?: Date },
@@ -159,16 +167,9 @@ export async function listAdminJobs(
   const now = input.now ?? new Date();
   const filterName = input.filter ?? "failed";
   const limit = input.limit ?? ADMIN_PAGE.defaultLimit;
-  if (settle) await settleQuietJobs(db, settle, now);
+  if (settle && !input.cursor) await settleQuietJobs(db, settle, now);
   const filterKey = `${filterName}|${input.type ?? ""}`;
-  const filter: Document = {};
-  if (filterName === "failed") filter.state = "failed";
-  if (filterName === "stuck") {
-    filter.state = { $in: ["queued", "running"] };
-    filter.updatedAt = { $lt: new Date(now.getTime() - ADMIN_STUCK_AFTER_MS) };
-    // A scheduled post's job sleeps `queued` until its time: waiting, not stuck.
-    filter.$nor = [{ type: "publish", state: "queued" }];
-  }
+  const filter: Document = filterName === "stuck" ? quietJobsFilter(new Date(now.getTime() - ADMIN_STUCK_AFTER_MS)) : filterName === "failed" ? { state: "failed" } : {};
   if (input.type) filter.type = input.type;
   const query: Document = input.cursor ? { $and: [filter, afterCursor("updatedAt", decodeAdminCursor(input.cursor, "jobs", filterKey))] } : filter;
   const docs = await jobs(db).find(query, { sort: { updatedAt: -1, _id: -1 }, limit: limit + 1 }).toArray();
@@ -191,10 +192,12 @@ export function toAdminJobResource(job: JobDocument, extras: { ownerEmail: strin
   };
 }
 
-/** The creator a job belongs to: email, status and timezone (null when the account is gone). */
-export async function adminJobOwner(db: Db, job: Pick<JobDocument, "ownerId">): Promise<{ email: string; status: string; timezone: string | null } | null> {
-  const user = await db.collection<{ _id: ObjectId; email: string; status?: string; timezone?: string }>(USER_COLLECTION).findOne({ _id: job.ownerId }, { projection: { email: 1, status: 1, timezone: 1 } });
-  return user ? { email: user.email, status: user.status ?? "active", timezone: typeof user.timezone === "string" ? user.timezone : null } : null;
+/** The creator a job belongs to: email, status and timezone (a missing or unknown one → India time). Null when the account is gone. */
+export async function adminJobOwner(db: Db, job: Pick<JobDocument, "ownerId">): Promise<{ email: string; status: string; timezone: string } | null> {
+  const user = await db.collection<{ _id: ObjectId; email: string; status?: string; timezone?: unknown }>(USER_COLLECTION).findOne({ _id: job.ownerId }, { projection: { email: 1, status: 1, timezone: 1 } });
+  if (!user) return null;
+  const timezone = typeof user.timezone === "string" && isValidTimezone(user.timezone) ? user.timezone : DEFAULT_TIMEZONE;
+  return { email: user.email, status: user.status ?? "active", timezone };
 }
 
 /** I9: the audit row `admin.job_retried`, written inside the retry's own transaction. */

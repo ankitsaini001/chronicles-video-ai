@@ -1,4 +1,4 @@
-import { API_RATE_LIMITS, restorePlanVersion, RestoreBodySchema, toProjectResource } from "@bytereel/db";
+import { API_RATE_LIMITS, readAppLimits, restorePlanVersion, RestoreBodySchema, toProjectResource } from "@bytereel/db";
 import { apiRoute } from "@/lib/api/server";
 import { toApiProblem, toProjectResourceOf } from "@/lib/plan/api";
 import { loadProjectWithJobs } from "@/lib/plan/jobs";
@@ -21,7 +21,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
         const project = await restorePlanVersion(db, { ownerId: user.id, projectId, planVersionId, expectedStateVersion: body.expectedStateVersion });
         // The same Project as C3 (with its jobs), so `allowedActions` match (e.g. retry_job).
         const loaded = await loadProjectWithJobs(db, user.id, projectId);
-        return loaded ? toProjectResourceOf(loaded) : toProjectResource(project);
+        return loaded ? toProjectResourceOf(loaded) : toProjectResource(project, { planRequestLimit: (await readAppLimits(db)).planRequestsPerProject });
       } catch (error) {
         return toApiProblem(error);
       }

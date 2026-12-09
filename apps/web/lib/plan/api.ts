@@ -66,7 +66,7 @@ export function toProjectResourceOf({ project, activeJob, latestPlanJob, latestR
     latestGenerateJob: latestGenerateJob ?? null,
     latestCaptionJob: latestCaptionJob ?? null,
     latestPost: latestPost ?? null,
-    ...(planRequestLimit !== undefined ? { planRequestLimit } : {}),
+    planRequestLimit,
   });
 }
 

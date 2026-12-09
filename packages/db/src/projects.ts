@@ -387,15 +387,18 @@ export interface ProjectRelated {
   latestCaptionJob?: JobDocument | null;
   /** The project's newest post (F30: `latestPost`, `publish` / `retry_post`). */
   latestPost?: PostDocument | null;
-  /** F36: the AI requests per project from Admin → Settings (`retry_job`, `request_revision`; default 20). */
-  planRequestLimit?: number;
+  /**
+   * F36: the AI requests per project from Admin → Settings (`retry_job`, `request_revision`). Required, so
+   * every caller reads it (readAppLimits) and a lowered limit shows in `allowedActions` everywhere.
+   */
+  planRequestLimit: number;
 }
 
 /**
  * Database document → API resource. `latestPost` (F30) when the caller loaded it; the thumbnail is
  * only on the My videos cards (C1, F23), so here it is null.
  */
-export function toProjectResource(doc: ProjectDocument, related: ProjectRelated = {}): ProjectResource {
+export function toProjectResource(doc: ProjectDocument, related: ProjectRelated): ProjectResource {
   const activeJob = related.activeJob && doc.activeJobId && related.activeJob._id.equals(doc.activeJobId) ? related.activeJob : null;
   const state = displayStateOf(doc);
   return {
@@ -421,7 +424,7 @@ export function toProjectResource(doc: ProjectDocument, related: ProjectRelated 
       latestGenerateJob: related.latestGenerateJob ?? null,
       latestCaptionJob: related.latestCaptionJob ?? null,
       latestPost: related.latestPost ?? null,
-      ...(related.planRequestLimit !== undefined ? { planRequestLimit: related.planRequestLimit } : {}),
+      planRequestLimit: related.planRequestLimit,
     }),
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
     createdAt: doc.createdAt.toISOString(),
@@ -492,13 +495,14 @@ export async function createProject(
     updatedAt: now,
     archivedAt: null,
   };
-  const response: CreateProjectResponse = { project: toProjectResource(doc, { activeJob: job, embedActiveJob: false }), job: toJobResource(job) };
+  let response: CreateProjectResponse | null = null;
 
   const session = db.client.startSession();
   try {
     await session.withTransaction(async () => {
-      // F36: the projects per day from Admin → Settings.
-      const { projectsPerDay } = await readAppLimits(db, session);
+      // F36: the projects per day and the AI requests per project from Admin → Settings.
+      const { projectsPerDay, planRequestsPerProject } = await readAppLimits(db, session);
+      response = { project: toProjectResource(doc, { activeJob: job, embedActiveJob: false, planRequestLimit: planRequestsPerProject }), job: toJobResource(job) };
       const counted = await addUsageWithinLimit(db, session, {
         ownerId: input.ownerId,
         kind: "projects",
@@ -516,6 +520,7 @@ export async function createProject(
   } finally {
     await session.endSession();
   }
+  if (!response) throw new Error("createProject: the transaction ended without an answer.");
   return { response, job };
 }
 

@@ -104,9 +104,9 @@ export async function getMe(
   unread: UnreadReader = readUnread,
   settings: SettingsReader = readAppSettings,
 ): Promise<Me> {
-  // One settings read for the limits and maintenance mode.
-  const current = await settings();
-  const [usage, connection, unreadNotifications] = await Promise.all([getUsage(user, now, read, current), instagram(user.id), unread(user.id)]);
+  // One settings read for the limits and maintenance mode, started together with the other reads.
+  const reading = settings();
+  const [usage, connection, unreadNotifications, current] = await Promise.all([getUsage(user, now, read, () => reading), instagram(user.id), unread(user.id), reading]);
   return {
     id: user.id,
     name: user.name,

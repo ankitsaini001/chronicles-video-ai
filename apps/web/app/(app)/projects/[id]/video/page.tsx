@@ -10,7 +10,6 @@ import {
   readDbConfig,
   toJobResource,
   toRenderSummary,
-  USAGE_LIMITS,
 } from "@bytereel/db";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -95,7 +94,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
     if (!current) throw new Error("This project's storyboard could not be found.");
     // The newest change request failed: its message (and Try again, by the revise job's own rule) shows under it, when it was asked here.
     // F36: the AI requests per project from Admin → Settings.
-    const planRequestLimit = loaded.planRequestLimit ?? USAGE_LIMITS.planRequestsPerProject;
+    const planRequestLimit = loaded.planRequestLimit;
     const failedChange = failedChangeFor(project, loaded.latestReviseJob, history.items[0], planRequestLimit);
     const activeJob = resource.activeJob;
     const changeRunning = activeJob?.type === "revise";

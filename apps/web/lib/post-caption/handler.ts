@@ -47,7 +47,7 @@ export type AiSaveResult = { applied: boolean; draft: CaptionDraftResource } | n
 export interface CaptionSuggestionDeps {
   load: () => Promise<CaptionTarget | null>;
   /** F36: throws 503 MAINTENANCE / SPEND_CEILING when new AI work is paused (lib/api/ai-pause.ts). */
-  checkPause?: () => Promise<void>;
+  checkPause: () => Promise<void>;
   provider: () => PostCaptionProviderResult;
   /** The atomic count + lease (countCaptionRequest), with the caption as a resource when one exists. */
   countRequest: (renderId: string, onlyIfEmpty: boolean) => Promise<CaptionRequestCountResult>;
@@ -89,7 +89,7 @@ export async function runCaptionSuggestion(context: { body: CaptionSuggestionBod
   // An empty saved box (whitespace only) counts as "no caption": the first suggestion may fill it.
   if (onlyIfEmpty && target.draft && hasCaptionText(target.draft)) throw draftExists(target.draft);
   // F36: maintenance mode / the app's daily limits, before the count and Gemini.
-  await deps.checkPause?.();
+  await deps.checkPause();
 
   const ai = deps.provider();
   if (!ai.ok) throw new Error(`Caption suggestions are not set up: ${ai.problem}`);

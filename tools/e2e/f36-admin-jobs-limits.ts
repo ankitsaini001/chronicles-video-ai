@@ -9,8 +9,10 @@ import {
   getDb,
   indexesForFeatures,
   LIMIT_SETTINGS_DEFAULTS,
+  newPlanJob,
   readDbConfig,
   usagePeriods,
+  type JobDocument,
   type PostDocument,
   type ProjectDocument,
   type RenderDocument,
@@ -370,6 +372,44 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   check("the restarted job runs (private Inngest + stand-in Gemini) → storyboard_ready", ready.state === "storyboard_ready", ready.state);
   check("I9 on a job that already succeeded → 409, nothing changed", (await i9(admin, p1.jobId)).status === 409 && (await retriedAudits(p1.jobId)).length === 1);
 
+  // ---------- the stuck-job check when the list opens (review S3) ----------
+  // Test data: a storyboard job "running" with no update for 20 minutes (its worker died), and a scheduled
+  // post's publish job sleeping `queued` for 2 hours (waiting for its time: never stuck).
+  const old = new Date(Date.now() - 20 * 60_000);
+  const stuckProject = new ObjectId();
+  const stuckJob: JobDocument = { ...newPlanJob({ ownerId: c.id, projectId: stuckProject, project: { input: { type: "topic", text: "How glaciers move", brainstormChoice: null }, language: "en", voiceGender: "female" }, now: old }), state: "running", startedAt: old };
+  await db.collection<ProjectDocument>("projects").insertOne({
+    _id: stuckProject, ownerId: c.id, schemaVersion: 1, title: "How glaciers move", language: "en", voiceGender: "female",
+    input: { type: "topic", text: "How glaciers move", brainstormChoice: null }, state: "planning", currentPlanVersionId: null, approvedPlanVersionId: null,
+    currentRenderId: null, activeJobId: stuckJob._id, stateVersion: 1, planRequestCount: 0, lastError: null, createdAt: old, updatedAt: old, archivedAt: null,
+  });
+  await db.collection<JobDocument>("jobs").insertOne(stuckJob);
+  const sleepingAt = new Date(Date.now() - 2 * 3_600_000);
+  const sleeping: JobDocument = { ...newPlanJob({ ownerId: c.id, projectId: new ObjectId(), project: { input: { type: "topic", text: "A scheduled post", brainstormChoice: null }, language: "en", voiceGender: "female" }, now: sleepingAt }), type: "publish", idempotencyKey: `f36-sleeping-${tag}` };
+  await db.collection<JobDocument>("jobs").insertOne(sleeping);
+  const laterPage = await i8(admin, `?filter=recent&limit=1&cursor=${encodeURIComponent((await i8(admin, "?filter=recent&limit=1")).json.nextCursor ?? "")}`);
+  // The first page above already settled it; reset it to "running" to prove a later page doesn't.
+  await db.collection<JobDocument>("jobs").updateOne({ _id: stuckJob._id }, { $set: { state: "running", error: null, stages: stuckJob.stages, updatedAt: old, finishedAt: null } });
+  await db.collection<ProjectDocument>("projects").updateOne({ _id: stuckProject }, { $set: { state: "planning", activeJobId: stuckJob._id, lastError: null } });
+  const again = await i8(admin, `?filter=recent&limit=1&cursor=${encodeURIComponent(laterPage.json.nextCursor ?? "")}`);
+  check("I8 'Load more' (a cursor) only reads: the quiet job is not settled by a later page", laterPage.status === 200 && again.status === 200 && (await db.collection("jobs").findOne({ _id: stuckJob._id }))?.state === "running");
+  const stuckList = await i8(admin, "?filter=stuck");
+  const failedList = await i8(admin);
+  const settledRow = (failedList.json.items as Json[]).find((x) => x.id === stuckJob._id.toHexString());
+  check(
+    "I8 first page: the stuck-job rule fails the quiet storyboard job first (INTERNAL, retryable, 'Was stuck'); it is in Failed, not in Stuck",
+    !(stuckList.json.items as Json[]).some((x) => x.id === stuckJob._id.toHexString()) && settledRow?.wasStuck === true && settledRow?.error?.code === "INTERNAL" && settledRow?.retryable === true && (await projectDoc(stuckProject.toHexString()))?.state === "plan_failed",
+    JSON.stringify(settledRow?.error ?? null),
+  );
+  const sleepingNow = await db.collection<JobDocument>("jobs").findOne({ _id: sleeping._id });
+  check(
+    "a scheduled post's sleeping publish job is never touched by the check nor listed as stuck (still queued, unchanged)",
+    sleepingNow?.state === "queued" && sleepingNow.updatedAt.getTime() === sleepingAt.getTime() && !(stuckList.json.items as Json[]).some((x) => x.id === sleeping._id.toHexString()),
+  );
+  await db.collection("jobs").deleteOne({ _id: sleeping._id });
+  const jobsPage = await get(admin.cookie, "/admin?tab=jobs");
+  check("Admin → Jobs (server-rendered first page) shows the 'Was stuck' chip", jobsPage.status === 200 && jobsPage.text.includes('data-testid="job-stuck-chip"'));
+
   // ---------- a changed limit applies to the next request ----------
   const used = await projectsToday(c);
   const lowered = await save(admin, { limits: { ...LIMIT_SETTINGS_DEFAULTS, projectsPerUserPerDay: used } });
@@ -381,6 +421,14 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   const stale = await i12(admin, { expectedVersion: lowered.json.version - 1, limits: LIMIT_SETTINGS_DEFAULTS });
   check(`a save with an old version → 409 STALE_VERSION "${STALE}"; nothing saved`, stale.status === 409 && errorOf(stale).code === "STALE_VERSION" && errorOf(stale).message === STALE && (await i11(admin)).json.limits?.projectsPerUserPerDay === used);
   check("back to the default limits (5 projects a day)", (await save(admin, { limits: LIMIT_SETTINGS_DEFAULTS })).status === 200);
+  // Review S2: the AI requests per project in allowedActions everywhere.
+  const requests = (await projectDoc(p1.projectId))!.planRequestCount;
+  const actionsAt = async () => ((await send(c.cookie, "GET", `/api/v1/projects/${p1.projectId}`)).json.allowedActions ?? []) as string[];
+  const withRoom = await actionsAt();
+  await save(admin, { limits: { ...LIMIT_SETTINGS_DEFAULTS, planRequestsPerProject: requests } });
+  const usedUp = await actionsAt();
+  await save(admin, { limits: LIMIT_SETTINGS_DEFAULTS });
+  check(`storyboard requests per project lowered to what the project used (${requests}): C3 no longer offers 'Ask for changes'; back to 20 it does`, withRoom.includes("request_revision") && !usedUp.includes("request_revision") && (await actionsAt()).includes("request_revision"), `${withRoom.join()} / ${usedUp.join()}`);
 
   // ---------- the app's daily Gemini limit ----------
   const before = await i10(admin);
@@ -410,6 +458,8 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   const e2 = await send(c.cookie, "POST", `/api/v1/jobs/${p2.jobId}/retry`, {}, { "idempotency-key": key() });
   const i9paused = await i9(admin, p2.jobId);
   check("E2 the creator's Try again and I9 the admin's Retry → 503 SPEND_CEILING; the job is not restarted", isPaused(e2) && isPaused(i9paused) && (await jobDoc(p2.jobId))?.attempt === 1 && (await retriedAudits(p2.jobId)).length === 0, `${e2.status} ${i9paused.status}`);
+  const missing = await send(c.cookie, "POST", `/api/v1/projects/${new ObjectId().toHexString()}/revisions`, { stage: "storyboard", scope: "project", message: "Make the hook shorter please", basePlanVersionId: p1Now!.currentPlanVersionId!.toHexString(), expectedStateVersion: 1 }, { "idempotency-key": key() });
+  check("D5 on a project that doesn't exist → 404 even while paused (the project first, review S1)", missing.status === 404, String(missing.status));
   const view = await send(c.cookie, "GET", `/api/v1/projects/${p1.projectId}`);
   check("viewing still works (C3 200, My videos 200)", view.status === 200 && (await get(c.cookie, "/dashboard")).status === 200);
   const full = await i10(admin);
@@ -547,6 +597,8 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     const saved = await until(`${testid} === "settings-done" ? document.activeElement.textContent : null`);
     const doc = await db.collection("settings").findOne({});
     check("UI (admin): one Save → 'Saved.'; videos a day 4 and maintenance on with the message are saved", saved === "Saved." && doc?.limits?.videosPerUserPerDay === 4 && doc?.maintenance?.active === true && doc?.maintenance?.message === "Updating the app.", String(saved));
+    const bannerNow = await until(`!!document.querySelector('[data-testid="maintenance-banner"]')`);
+    check("UI (admin): the banner appears on the same page right after Save, no reload (review N6); 'Saved.' stays", bannerNow === true && (await js(`document.querySelector('[data-testid="settings-done"]')?.textContent`)) === "Saved.");
     const meNow = await send(c.cookie, "GET", "/api/v1/me");
     check("the next request follows the saved settings (B1: 4 videos a day, maintenance on)", meNow.json.usage?.videosToday?.limit === 4 && meNow.json.maintenance?.active === true);
     await p.setViewport({ width: 360, height: 760, deviceScaleFactor: 1 });

@@ -53,6 +53,7 @@ function setup(options: { script?: Array<string | Error>; daily?: BrainstormCoun
   const finished: UsageFinish[] = [];
   const logs: string[] = [];
   const brainstormDeps: BrainstormDeps = {
+    checkPause: vi.fn(async () => {}),
     provider: vi.fn(() => (options.providerOk === false ? { ok: false as const, problem: "GEMINI_API_KEY is missing." } : { ok: true as const, provider: gemini, fake: false })),
     countToday: vi.fn(async () => options.daily ?? { ok: true as const, used: 1 }),
     reserveUsage: vi.fn(async (input) => {

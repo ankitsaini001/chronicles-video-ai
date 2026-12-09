@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  adminJobOwner,
   adminRetryableNow,
   aiWorkPause,
   API_RATE_LIMITS,
@@ -12,10 +13,13 @@ import {
   indiaDay,
   LIMIT_SETTINGS_DEFAULTS,
   limitsOf,
+  listAdminJobs,
   MAINTENANCE_DEFAULTS,
   newPlanJob,
+  ProjectActionError,
   readSettings,
   toAppSettings,
+  toProjectResource,
   updateSettings,
   wasStuckJob,
   type AppSettings,
@@ -25,7 +29,7 @@ import {
 } from "@bytereel/db";
 import { type Db, ObjectId } from "mongodb";
 import { describe, expect, it } from "vitest";
-import { jobsQuery, UpdateSettingsBodySchema } from "../apps/web/lib/admin/api";
+import { ADMIN_RETRY_RACE, adminRetryError, EmptyBodySchema, jobsQuery, UpdateSettingsBodySchema } from "../apps/web/lib/admin/api";
 import { pauseProblem } from "../apps/web/lib/api/ai-pause";
 import { ApiProblem, handleApiRequest, type ApiDeps, type ApiEndpoint } from "../apps/web/lib/api/v1";
 import type { SessionUser } from "../apps/web/lib/auth/session";
@@ -187,7 +191,11 @@ function pauseDb(input: { settings?: Doc | null; gemini?: number; spend?: number
           }
           if (name === "providerUsage" && method === "aggregate") return { toArray: async () => (input.spend === undefined ? [] : [{ total: input.spend }]) };
           if (name === "usageCounters" && method === "findOne") return Promise.resolve(input.voice === undefined ? null : { count: input.voice });
-          if (name === "renders" && method === "countDocuments") return Promise.resolve(input.videos ?? 0);
+          if (name === "renders" && method === "countDocuments") {
+            // Review N5: new videos only (a caption fix renders again with an override set).
+            expect(filter).toMatchObject({ status: "ready", captionOverrideSetId: null, readyAt: indiaRange() });
+            return Promise.resolve(input.videos ?? 0);
+          }
           throw new Error(`unexpected ${name}.${method}`);
         },
       },
@@ -427,5 +435,80 @@ describe("the AI requests per project follow Settings", () => {
     const newest = { jobId: failed._id.toHexString() };
     expect(failedChangeFor(projectDoc({ planRequestCount: 20 }), failed, newest)?.canRetry).toBe(false);
     expect(failedChangeFor(projectDoc({ planRequestCount: 20 }), failed, newest, 21)?.canRetry).toBe(true);
+  });
+
+  it("review S2: toProjectResource uses the saved limit (a lowered limit hides 'Ask for changes' and Try again)", () => {
+    const failed = job("revise");
+    const at5 = projectDoc({ planRequestCount: 5 });
+    expect(toProjectResource(at5, { latestReviseJob: failed, planRequestLimit: 20 }).allowedActions).toEqual(expect.arrayContaining(["request_revision", "retry_job"]));
+    const lowered = toProjectResource(at5, { latestReviseJob: failed, planRequestLimit: 5 }).allowedActions;
+    expect(lowered).not.toContain("request_revision");
+    expect(lowered).not.toContain("retry_job");
+  });
+});
+
+// ---------- code review fixes (S3, N4, N10, N11) ----------
+
+/** A jobs / users / projects / posts / settings database that records the `jobs.find` filters and options. */
+function jobsDb(docs: JobDocument[] = []) {
+  const finds: { filter: Doc; options: Doc }[] = [];
+  const collection = (name: string) => ({
+    find: (filter: Doc, options: Doc = {}) => {
+      if (name === "jobs") finds.push({ filter, options });
+      return { toArray: async () => (name === "jobs" ? docs : []) };
+    },
+    findOne: async () => null,
+  });
+  return { db: { collection } as unknown as Db, finds };
+}
+
+describe("I8 review S3: the stuck-job check runs on the first page only, never on a scheduled post", () => {
+  it("first page: the settle query leaves out queued publish jobs; the stuck filter uses the same rule", async () => {
+    const f = jobsDb();
+    const settled: string[] = [];
+    await listAdminJobs(f.db, { filter: "stuck", now: NOW }, async (j) => void settled.push(j._id.toHexString()));
+    const [settle, list] = f.finds;
+    const quiet = { state: { $in: ["queued", "running"] }, updatedAt: { $lt: new Date(NOW.getTime() - 10 * 60_000) }, $nor: [{ type: "publish", state: "queued" }] };
+    expect(settle).toMatchObject({ filter: quiet, options: { sort: { updatedAt: 1 }, limit: 50 } });
+    expect(list!.filter).toEqual(quiet);
+  });
+
+  it("a later page (cursor, 'Load more') only reads: no stuck-job check", async () => {
+    const first = await listAdminJobs(jobsDb([job("plan"), job("plan", { _id: new ObjectId() })]).db, { filter: "failed", limit: 1, now: NOW });
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const f = jobsDb();
+    let settles = 0;
+    await listAdminJobs(f.db, { filter: "failed", cursor: first.nextCursor, now: NOW }, async () => void settles++);
+    expect(f.finds).toHaveLength(1);
+    expect(settles).toBe(0);
+  });
+});
+
+describe("review N4: the owner's timezone for the admin's Retry", () => {
+  const ownerDb = (user: Doc | null) => ({ collection: () => ({ findOne: async () => user }) }) as unknown as Db;
+  it.each([
+    ["America/New_York", "America/New_York"],
+    ["Mars/Olympus", "Asia/Kolkata"],
+    [undefined, "Asia/Kolkata"],
+    [42, "Asia/Kolkata"],
+  ])("stored %j → %s", async (stored, expected) => {
+    expect((await adminJobOwner(ownerDb({ _id: OWNER, email: "a@example.com", status: "active", timezone: stored }), { ownerId: OWNER }))?.timezone).toBe(expected);
+  });
+  it("no account → null", async () => {
+    expect(await adminJobOwner(ownerDb(null), { ownerId: OWNER })).toBeNull();
+  });
+});
+
+describe("review N10, N11", () => {
+  it("a race with the creator is told in admin words (same code and details); other errors pass unchanged", () => {
+    const stale = adminRetryError(new ProjectActionError("STALE_VERSION", "This project changed in another tab, refresh.", { currentStateVersion: 4 }));
+    expect(stale).toMatchObject({ code: "STALE_VERSION", message: ADMIN_RETRY_RACE.STALE_VERSION, details: { currentStateVersion: 4 } });
+    expect(adminRetryError(new ProjectActionError("JOB_ALREADY_RUNNING", "We're still working on the previous step."))).toMatchObject({ message: ADMIN_RETRY_RACE.JOB_ALREADY_RUNNING });
+    const other = new ProjectActionError("QUOTA_EXCEEDED", "This project has reached 20 storyboard requests.");
+    expect(adminRetryError(other)).toBe(other);
+  });
+  it("EmptyBodySchema: {} only", () => {
+    expect(EmptyBodySchema.safeParse({}).success).toBe(true);
+    expect(EmptyBodySchema.safeParse({ force: true }).success).toBe(false);
   });
 });

@@ -7,9 +7,9 @@ import { refreshJob } from "@/lib/plan/jobs";
 // ADMINS ONLY (`access: "admin"`: a manager or a creator → 403 FORBIDDEN `admin_only`; founder decision 3),
 // the shared admin counter (120 per minute). Query: `filter` failed (default) | stuck | recent, `type`
 // (plan | revise | generate | caption | publish), `limit` 1–100 (50), `cursor`.
-// Opening the list runs the same stuck-job rule as the project pages on the active jobs that have not
-// moved for 10 minutes (refreshJob: checkStuckJob + re-send a lost start event), so a stuck job is failed
-// (retryable) before the list is read. Answer: { items: AdminJob[], nextCursor }.
+// Opening the list (the first page only: no `cursor`) runs the same stuck-job rule as the project pages on
+// the active jobs that have not moved for 10 minutes, not a scheduled post's sleeping publish job (refreshJob:
+// checkStuckJob + re-send a lost start event), so a stuck job is failed (retryable) before the list is read. Answer: { items: AdminJob[], nextCursor }.
 
 export const GET = apiRoute({
   access: "admin",

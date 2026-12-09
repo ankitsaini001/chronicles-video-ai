@@ -140,7 +140,7 @@ describe("Project resource (API.md §11.3)", () => {
   };
 
   it("has exactly the documented fields, no ownerId, nulls present", () => {
-    const r = toProjectResource(doc);
+    const r = toProjectResource(doc, { planRequestLimit: 20 });
     expect(r).toEqual({
       id: "67330d5e9f1e4b2a7c0d2a10",
       title: "How UPI payments work",

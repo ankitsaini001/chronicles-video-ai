@@ -167,6 +167,7 @@ describe("C7 brainstorm", () => {
   it("refuses Hindi and Hinglish: 422, no daily count, no provider set-up or call, no usage log", async () => {
     const generate = vi.fn();
     const deps: BrainstormDeps = {
+      checkPause: async () => {},
       provider: vi.fn(() => ({ ok: true as const, provider: { name: "gemini", model: "m", generate } as unknown as PlannerProvider, fake: false })),
       countToday: vi.fn(async () => ({ ok: true as const, used: 1 })),
       reserveUsage: vi.fn(async () => "u"),

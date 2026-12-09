@@ -26,7 +26,7 @@ import {
 import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { describe, expect, it } from "vitest";
-import { CreateResetLinkBodySchema, toAdminProblem } from "../apps/web/lib/admin/api";
+import { EmptyBodySchema, toAdminProblem } from "../apps/web/lib/admin/api";
 import { ApiResult, handleApiRequest, type ApiDeps, type ApiEndpoint } from "../apps/web/lib/api/v1";
 import { checkResetPasswordBody, checkResetRequestBody, handleAuthRequest, type AuthHandlerDeps } from "../apps/web/lib/auth/handler";
 import { AUTH_MESSAGES } from "../apps/web/lib/auth/messages";
@@ -268,8 +268,8 @@ describe("I7 admin reset link", () => {
 
   it("refusals map to 409 / 404 in the API; the body must be {}", () => {
     expect(() => toAdminProblem(new AdminActionError("INVALID_STATE", RESET_MESSAGES.SELF, { reason: "self" }))).toThrow(expect.objectContaining({ status: 409, details: { reason: "self" } }));
-    expect(CreateResetLinkBodySchema.safeParse({}).success).toBe(true);
-    expect(CreateResetLinkBodySchema.safeParse({ userId: USER_ID }).success).toBe(false);
+    expect(EmptyBodySchema.safeParse({}).success).toBe(true);
+    expect(EmptyBodySchema.safeParse({ userId: USER_ID }).success).toBe(false);
   });
 
   const sessionUser = (role: "creator" | "manager" | "admin"): SessionUser => ({ id: ADMIN_ID, name: "A", email: "a@example.com", role, timezone: "Asia/Kolkata", defaultLanguage: "en", defaultVoiceGender: "female", createdAt: "2026-11-12T04:30:00.000Z" });
@@ -279,7 +279,7 @@ describe("I7 admin reset link", () => {
     hitRateLimit: async (rule) => ({ allowed: true, count: 1, limit: rule.limit, resetsAt: new Date(), retryAfterSeconds: 1 }),
     logError: () => undefined,
   });
-  const endpoint: ApiEndpoint<Record<string, never>> = { access: "admin", rateLimit: API_RATE_LIMITS.adminPerUser, body: CreateResetLinkBodySchema, handle: async () => new ApiResult(201, { url: "x", expiresAt: "y" }) };
+  const endpoint: ApiEndpoint<Record<string, never>> = { access: "admin", rateLimit: API_RATE_LIMITS.adminPerUser, body: EmptyBodySchema, handle: async () => new ApiResult(201, { url: "x", expiresAt: "y" }) };
   const post = () => new Request(`${APP}/api/v1/admin/users/${USER_ID}/password-reset-links`, { method: "POST", headers: { origin: APP, "content-type": "application/json" }, body: "{}" });
 
   it("admins only: a manager gets 403 admin_only 'Only an admin can do this.', a creator 403 too; an admin 201", async () => {

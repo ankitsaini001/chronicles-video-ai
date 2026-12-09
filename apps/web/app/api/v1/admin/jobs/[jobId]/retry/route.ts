@@ -18,7 +18,7 @@ import {
   toAdminJobResource,
   type JobDocument,
 } from "@bytereel/db";
-import { CreateResetLinkBodySchema as EmptyBody, toAdminProblem } from "@/lib/admin/api";
+import { adminRetryError, EmptyBodySchema, toAdminProblem } from "@/lib/admin/api";
 import { assertAiWorkAllowed } from "@/lib/api/ai-pause";
 import { apiRoute } from "@/lib/api/server";
 import { API_MESSAGES, ApiProblem, ApiResult } from "@/lib/api/v1";
@@ -47,7 +47,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
   return apiRoute({
     access: "admin",
     rateLimit: API_RATE_LIMITS.adminPerUser,
-    body: EmptyBody,
+    body: EmptyBodySchema,
     idempotent: true,
     handle: async ({ db, user, idempotencyLock }) => {
       let job: JobDocument;
@@ -66,7 +66,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
       const alsoInTransaction = adminJobRetriedAudit(db, user.id);
       const lost = (error: unknown) => {
         if (error instanceof IdempotencyLockLostError) throw new ApiProblem(409, "IDEMPOTENCY_IN_PROGRESS", API_MESSAGES.IDEMPOTENCY_IN_PROGRESS);
-        return toApiProblem(error);
+        // Review N10: a race with the creator is told in admin words.
+        return toApiProblem(adminRetryError(error));
       };
 
       if (job.type === "publish") {
@@ -105,7 +106,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
       try {
         retried =
           job.type === "generate" && voice
-            ? await retryGenerateJob(db, { ...common, timezone: owner.timezone ?? "Asia/Kolkata", voice })
+            ? await retryGenerateJob(db, { ...common, timezone: owner.timezone, voice })
             : job.type === "caption"
               ? await retryCaptionJob(db, common)
               : job.type === "revise"
