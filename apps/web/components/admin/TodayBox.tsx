@@ -1,6 +1,7 @@
 import type { AppCeilingUsage, AppTodayUsage } from "@bytereel/db";
 import { Icon, cn } from "@/components/ui";
-import { formatInr, formatNumber, istDate } from "@/lib/admin/format";
+import { formatInr, formatNumber } from "@/lib/admin/format";
+import { monthResetText, todayHeaderText } from "@/lib/admin/view-text";
 import { AdminCard } from "./AdminUi";
 
 // Admin → API costs: the Today box (F36; Stitch "ByteReel — Admin API costs (Today box)", approved 2026-12-07;
@@ -9,6 +10,8 @@ import { AdminCard } from "./AdminUi";
 // videos made today (no limit). Bars: amber, yellow from 80 %, red at 100 %. When a daily limit is reached
 // the line under the title says that new AI and video work is paused until midnight (India time).
 // Managers see it too (they see API costs). Read on page load (the page's server part calls appTodayUsage).
+// QA N5: every bar draws its empty track (also at 0); the voice month says it resets on the 1st (UTC), the
+// daily ones at midnight India time; a manager (no Settings tab) reads "An admin sets these limits."
 
 const TITLES: Record<AppCeilingUsage["name"], string> = {
   elevenlabs_characters_month: "Voice characters · this month",
@@ -29,7 +32,7 @@ function amount(line: AppCeilingUsage, n: number): string {
 function Bar({ percent }: { percent: number }) {
   const tone = percent >= 100 ? "bg-danger" : percent >= 80 ? "bg-yellow-300" : "bg-amber";
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10" aria-hidden="true" data-testid="today-bar-track">
       <div className={cn("h-full rounded-full", tone)} style={{ width: `${Math.min(100, Math.max(percent > 0 ? 2 : 0, percent))}%` }} />
     </div>
   );
@@ -48,13 +51,16 @@ function Tile({ title, value, note, bar, testId }: { title: string; value: strin
   );
 }
 
-export function TodayBox({ usage }: { usage: AppTodayUsage }) {
+/** `canEditLimits`: an admin (the Settings tab); managers see the box but can't change the limits. */
+export function TodayBox({ usage, canEditLimits }: { usage: AppTodayUsage; canEditLimits: boolean }) {
   const reached = usage.ceilings.filter((c) => c.used >= c.limit);
   return (
     <AdminCard className="flex flex-col gap-5 p-6" testId="today-box">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-display text-2xl font-bold tracking-tight text-text">Today</h2>
-        <p className="text-[13px] text-muted">India time. Limits are set in Settings.</p>
+        <p className="text-[13px] text-muted" data-testid="today-header">
+          {todayHeaderText(canEditLimits)}
+        </p>
       </div>
       {reached.map((line) => (
         <p key={line.name} role="status" className="flex items-start gap-3 rounded-2xl border border-warning/30 bg-warning-bg px-4 py-3 text-sm text-warning" data-testid={`today-reached-${line.name}`}>
@@ -72,7 +78,7 @@ export function TodayBox({ usage }: { usage: AppTodayUsage }) {
             bar={line.percent}
             note={
               line.period === "month"
-                ? `Resets ${istDate(line.resetsAt).replace(/^0/, "").replace(/ \d{4}$/, "")}`
+                ? monthResetText(line.resetsAt)
                 : line.name === "spend_inr_day" && line.used === 0
                   ? "Free plans: ₹0 so far"
                   : "Resets at midnight"

@@ -5,6 +5,7 @@ import { ENABLED_LANGUAGES } from "@bytereel/db/languages";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button, cn } from "@/components/ui";
 import type { Language } from "@/lib/auth/session";
+import { PausedOr } from "@/components/app/PausedBox";
 import { pausedText } from "@/lib/paused-messages";
 
 // ① Idea "✨ Brainstorm with AI" + "IDEAS FROM AI" (Stitch "Step 1 Idea", PRD §6.1, API.md C7; F14).
@@ -239,7 +240,8 @@ export function BrainstormPanel({ language, ideaText, picked, onPick, timezone, 
           {status}
         </p>
         <div aria-live="assertive">
-          {error && <p className="mt-3 rounded-xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-sm text-text">{error}</p>}
+          {/* F36 QA N1: a pause (maintenance, the app's daily limit) in the amber paused box. */}
+          {error && <PausedOr text={error} className="mt-3" fallback={<p className="mt-3 rounded-xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-sm text-text">{error}</p>} />}
         </div>
 
         {ideas && result && (

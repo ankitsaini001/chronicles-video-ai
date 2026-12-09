@@ -9,9 +9,10 @@ import { STATUS_LABELS } from "@/lib/admin/format";
 // and the modal dialog (the F33 delete-dialog pattern: the browser's own <dialog> with showModal(), Esc
 // closes it, focus stays inside and goes back to the button that opened it).
 
-export function AdminCard({ children, className, testId }: { children: ReactNode; className?: string; testId?: string }) {
+/** `labelledBy`: the id of the card's heading; the card is then a labelled group (F36 QA N3, Settings cards). */
+export function AdminCard({ children, className, testId, labelledBy }: { children: ReactNode; className?: string; testId?: string; labelledBy?: string }) {
   return (
-    <section data-testid={testId} className={cn("rounded-2xl border border-line bg-surface shadow-card", className)}>
+    <section data-testid={testId} role={labelledBy ? "group" : undefined} aria-labelledby={labelledBy} className={cn("rounded-2xl border border-line bg-surface shadow-card", className)}>
       {children}
     </section>
   );

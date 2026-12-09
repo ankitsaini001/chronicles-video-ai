@@ -29,8 +29,13 @@ export async function newVideoCost(db: Db, project: Pick<ProjectDocument, "owner
   return scenes ? narrationCost(db, { ownerId: project.ownerId, scenes }) : null;
 }
 
-/** F27: what approving this version would do, and the limit that would refuse it (its full sentence and the short reason for the button). */
-export type ApproveLimit = { path: ApprovePath; refusal: { message: string; short: string } | null };
+/**
+ * F27: what approving this version would do, and the limit that would refuse it (its full sentence and the short
+ * reason for the button). F36 QA N1: `paused` when new work is paused (the screen shows it in the amber paused
+ * style; under maintenance the banner already says it, so only the short reason by the button).
+ */
+export type ApproveRefusal = { message: string; short: string; paused?: "maintenance" | "today" };
+export type ApproveLimit = { path: ApprovePath; refusal: ApproveRefusal | null };
 
 export async function approveLimitFor(
   db: Db,
@@ -51,5 +56,6 @@ export async function approveLimitFor(
   if (!pause) return { path: check.path, refusal: null };
   const details = pause.code === "SPEND_CEILING" ? { ceiling: pause.ceiling } : {};
   const message = pausedText({ code: pause.code, message: pause.message, details }, "storyboard") ?? pause.message;
-  return { path: check.path, refusal: { message, short: pause.code === "MAINTENANCE" ? "Maintenance in progress." : "Paused for today." } };
+  const maintenance = pause.code === "MAINTENANCE";
+  return { path: check.path, refusal: { message, short: maintenance ? "Maintenance in progress." : "Paused for today.", paused: maintenance ? "maintenance" : "today" } };
 }

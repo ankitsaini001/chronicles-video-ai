@@ -4,6 +4,7 @@ import { cleanIdeaText } from "@bytereel/db/idea-text";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, cn } from "@/components/ui";
+import { PausedOr } from "@/components/app/PausedBox";
 import { pausedText } from "@/lib/paused-messages";
 
 // The storyboard job on the project page (F15, API.md §8): while the AI writes the storyboard it
@@ -290,9 +291,10 @@ function Failed({ projectId, stateVersion, jobId, lastError, allowedActions, req
           )}
         </div>
       )}
-      <p aria-live="polite" className="text-sm text-danger empty:hidden">
-        {error}
-      </p>
+      {/* F36 QA N1: a pause (maintenance, the app's daily limit) in the amber paused box. */}
+      <div aria-live="polite" className="empty:hidden">
+        {error && <PausedOr text={error} fallback={<p className="text-sm text-danger">{error}</p>} />}
+      </div>
     </div>
   );
 }

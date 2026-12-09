@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiSend, newIdempotencyKey } from "@/components/storyboard/client";
 import { cn } from "@/components/ui";
 import { formatNumber, istWhen } from "@/lib/admin/format";
+import { jobStatusText, retryAction, retryDialogLines } from "@/lib/admin/view-text";
 import { AdminCard, AdminDialog, LoadMore, Notice, tableHead } from "./AdminUi";
 
 // Admin → Jobs (F36; Stitch "ByteReel — Admin (Jobs)", approved 2026-12-07; admins only). Failed and stuck jobs
@@ -12,7 +13,11 @@ import { AdminCard, AdminDialog, LoadMore, Notice, tableHead } from "./AdminUi";
 // Load more. Opening or refreshing the list runs the stuck-job rule first (server), so a stuck job shows as
 // failed with "Was stuck" and can be retried. Retry (I9) asks first in the F34 dialog pattern ("Retry this
 // job?", Cancel gets the focus so Enter retries nothing); one Idempotency-Key per opened dialog, so a
-// double-click starts one job. Rows the server says can't be retried now show "Not retryable now".
+// double-click starts one job. FAILED rows the server says can't be retried now show "Not retryable now";
+// other rows (done, running, waiting) show no action (QA Q3). A scheduled post's publish job waiting for its
+// time reads "Scheduled for <time>" in the admin's own timezone, never "no update for N min" (it isn't stuck).
+// The dialog names what each job type's retry checks (QA N2). After "Load more" the focus moves to the first
+// new row (QA N6).
 
 type List = { items: AdminJobResource[]; nextCursor: string | null };
 type Filter = "failed" | "stuck" | "recent";
@@ -39,8 +44,6 @@ const TYPE_TONE: Record<string, string> = {
   publish: "text-success",
 };
 
-const STATE_LABELS: Record<string, string> = { queued: "Waiting to start", running: "Running", succeeded: "Done", failed: "Failed", needs_input: "Needs a change", cancelled: "Cancelled" };
-
 const chip = (active: boolean) =>
   cn("min-h-10 cursor-pointer rounded-full px-4 py-2 text-sm transition", active ? "bg-button font-bold text-on-amber shadow-glow" : "border border-line bg-surface-2 text-muted hover:text-text");
 const cancelButton = "min-h-11 cursor-pointer rounded-full border border-line px-5 py-2.5 text-sm font-medium text-text transition hover:border-amber/40 disabled:opacity-50";
@@ -57,7 +60,7 @@ function query(filter: Filter, type: string, cursor?: string | null): string {
   return `/api/v1/admin/jobs?${params.toString()}`;
 }
 
-function Reason({ job, now }: { job: AdminJobResource; now: Date }) {
+function Reason({ job, now, timezone }: { job: AdminJobResource; now: Date; timezone: string }) {
   if (job.error) {
     return (
       <div className="flex flex-col items-start gap-1.5">
@@ -73,16 +76,15 @@ function Reason({ job, now }: { job: AdminJobResource; now: Date }) {
       </div>
     );
   }
-  const minutes = Math.max(0, Math.floor((now.getTime() - new Date(job.updatedAt).getTime()) / 60_000));
   return (
-    <span className="text-[13px] text-muted">
-      {STATE_LABELS[job.state] ?? job.state}
-      {job.state === "queued" || job.state === "running" ? ` · no update for ${formatNumber(minutes)} min` : ""}
+    <span className="text-[13px] text-muted" data-testid="job-status">
+      {jobStatusText(job, now, timezone)}
     </span>
   );
 }
 
-export function JobsPanel({ initial }: { initial: List }) {
+/** `timezone`: the admin's own (account setting), for a scheduled post's time. */
+export function JobsPanel({ initial, timezone }: { initial: List; timezone: string }) {
   const [filter, setFilter] = useState<Filter>("failed");
   const [type, setType] = useState("");
   const [list, setList] = useState<List>(initial);
@@ -101,6 +103,8 @@ export function JobsPanel({ initial }: { initial: List }) {
   const doneRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   const first = useRef(true);
+  // QA N6: the first row "Load more" added gets the focus once it is on screen.
+  const [focusRow, setFocusRow] = useState<string | null>(null);
   const now = new Date();
 
   async function load(nextFilter: Filter = filter, nextType: string = type) {
@@ -126,6 +130,12 @@ export function JobsPanel({ initial }: { initial: List }) {
     if (done) doneRef.current?.focus();
   }, [done]);
 
+  useEffect(() => {
+    if (!focusRow) return;
+    document.querySelector<HTMLElement>(`[data-testid="job-row"][data-job-id="${CSS.escape(focusRow)}"]`)?.focus();
+    setFocusRow(null);
+  }, [focusRow]);
+
   // After Cancel / Esc the dialog is closed first (AdminDialog's own effect), then the focus goes back.
   useEffect(() => {
     if (target === null && refocusOpener.current) {
@@ -143,6 +153,7 @@ export function JobsPanel({ initial }: { initial: List }) {
     if (mine !== seq.current) return;
     if (!answer.ok) return setProblem(answer.message);
     setList((l) => ({ items: [...l.items, ...answer.json.items], nextCursor: answer.json.nextCursor }));
+    setFocusRow(answer.json.items[0]?.id ?? null);
   }
 
   function open(job: AdminJobResource, opener: HTMLButtonElement) {
@@ -236,7 +247,7 @@ export function JobsPanel({ initial }: { initial: List }) {
             </thead>
             <tbody className="divide-y divide-line text-[15px]">
               {list.items.map((job) => (
-                <tr key={job.id} data-testid="job-row" data-job-id={job.id}>
+                <tr key={job.id} data-testid="job-row" data-job-id={job.id} tabIndex={-1} className="outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-cream">
                   <td className="px-4 py-3 text-[13px] whitespace-nowrap text-muted">{istWhen(job.updatedAt, now)}</td>
                   <td className="px-3 py-3">
                     <span className={cn("rounded-full bg-surface-2 px-2.5 py-0.5 font-mono text-[11px] whitespace-nowrap", TYPE_TONE[job.type] ?? "text-muted")}>{JOB_TYPE_LABELS[job.type] ?? job.type}</span>
@@ -244,11 +255,11 @@ export function JobsPanel({ initial }: { initial: List }) {
                   <td className="max-w-[220px] px-3 py-3 font-medium break-words text-text">{job.projectTitle ?? "—"}</td>
                   <td className="px-3 py-3 text-[13px] break-all text-muted">{job.ownerEmail ?? "Deleted account"}</td>
                   <td className="max-w-[280px] px-3 py-3">
-                    <Reason job={job} now={now} />
+                    <Reason job={job} now={now} timezone={timezone} />
                   </td>
                   <td className="px-2 py-3 text-center font-mono text-[13px] text-text">{job.attempt}</td>
                   <td className="px-4 py-3 text-right">
-                    {job.retryable ? (
+                    {retryAction(job) === "retry" ? (
                       <button
                         type="button"
                         onClick={(e) => open(job, e.currentTarget)}
@@ -257,11 +268,11 @@ export function JobsPanel({ initial }: { initial: List }) {
                       >
                         Retry
                       </button>
-                    ) : (
+                    ) : retryAction(job) === "not_retryable" ? (
                       <span className="inline-block rounded-full border border-line px-3 py-1 text-center font-mono text-[11px] text-muted" data-testid="job-not-retryable">
                         Not retryable now
                       </span>
-                    )}
+                    ) : null}
                   </td>
                 </tr>
               ))}
@@ -291,9 +302,9 @@ export function JobsPanel({ initial }: { initial: List }) {
               {retryDialogText(target)}
             </p>
             <ul className="flex list-disc flex-col gap-2 pl-5 text-sm leading-relaxed text-muted">
-              <li>The same checks as the creator&apos;s own Try again (for example, the approved storyboard must still be the current one).</li>
-              {target.type === "generate" && <li>Narration that isn&apos;t recorded yet counts toward the creator&apos;s voice characters this month.</li>}
-              {target.type === "publish" && <li>The video, caption and Instagram account are checked again before anything is posted.</li>}
+              {retryDialogLines(target.type).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </ul>
             {dialogProblem && (
               <p role="alert" className="rounded-xl border border-danger/40 bg-danger-bg px-3.5 py-2.5 text-sm text-text" data-testid="retry-problem">

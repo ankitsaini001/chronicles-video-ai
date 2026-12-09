@@ -4,9 +4,10 @@ import { cleanIdeaText } from "@bytereel/db/idea-text";
 import type { JobResource, RevisionResource } from "@bytereel/db";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
+import { PausedOr } from "@/components/app/PausedBox";
 import { cn } from "@/components/ui";
 import { pausedText } from "@/lib/paused-messages";
-import { afterChange, changeEndedMessage, changePlaceholder, revisionBody, runningNote, wholeLabel, type ChangeStage, type EndedChange } from "@/lib/storyboard/changes";
+import { afterChange, changeEndedMessage, changePlaceholder, requestsUsedUpText, revisionBody, runningNote, wholeLabel, type ChangeStage, type EndedChange } from "@/lib/storyboard/changes";
 import { sceneNumber } from "@/lib/storyboard/view";
 import { apiSend, CLIENT_MESSAGES, newIdempotencyKey } from "./client";
 
@@ -18,7 +19,8 @@ import { apiSend, CLIENT_MESSAGES, newIdempotencyKey } from "./client";
 // it ends: on the storyboard the page re-reads it (new version, "Changed" tags); on the video page a
 // new version opens the storyboard (to approve it), and an unclear or failed request stays here with
 // the reply (lib/storyboard/changes.ts). A failed change shows its message and Try again (E2). Each
-// change uses 1 of the project's 20 AI requests.
+// change uses 1 of the project's AI requests (the limit in Admin → Settings, F36). A refusal because new work
+// is paused (maintenance, the app's daily limit) shows in the amber paused box (F36 QA N1), others in red.
 
 const MIN = 3;
 const MAX = 500;
@@ -41,6 +43,8 @@ type ChangesPanelProps = {
   canRequest: boolean;
   canRetry: boolean;
   requestsUsedUp: boolean;
+  /** The project's AI requests limit (Admin → Settings), for the used-up sentence. */
+  requestLimit: number;
   /** Shown instead of the box when AI changes are off for this project's language (languages.ts). */
   unavailableNote?: string | null;
   /** Something else is happening on the screen (a save, an approval): don't start a change now. */
@@ -248,7 +252,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
       {props.unavailableNote ? (
         <p className="text-sm text-muted">{props.unavailableNote}</p>
       ) : props.requestsUsedUp ? (
-        <p className="text-sm text-muted">This project has used all its 20 AI changes. You can still edit the narration yourself, or start a new project.</p>
+        <p className="text-sm text-muted" data-testid="changes-used-up">
+          {requestsUsedUpText(props.requestLimit)}
+        </p>
       ) : (
         <form
           onSubmit={(e) => {
@@ -297,9 +303,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
           </p>
         </form>
       )}
-      <p aria-live="polite" className="text-sm text-danger empty:hidden">
-        {error}
-      </p>
+      <div aria-live="polite" className="empty:hidden">
+        {error && <PausedOr text={error} className="mt-3" fallback={<p className="text-sm text-danger">{error}</p>} />}
+      </div>
     </section>
   );
 }

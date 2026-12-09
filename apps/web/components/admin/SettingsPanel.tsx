@@ -19,6 +19,10 @@ import { AdminCard, inputClass, Notice } from "./AdminUi";
 // server part is then refreshed, so the maintenance banner appears or goes away at once (review N6).
 // Focus (F35 review N2): after a save, the result message; after a stale save, the Reload button; after
 // another problem, the problem message; after a field error, the first wrong field.
+// F36 QA: "Reload settings" also refreshes the page's server part (the banner follows the reloaded state, Q2);
+// every limit shows its range, each card is a group named by its heading, the two voice fields say "per
+// creator" / "whole app" (N3); the maintenance switch is always named "Maintenance mode" and states on/off
+// with aria-checked (N4).
 
 type Range = { min: number; max: number };
 type NumberSection = "emails" | "limits" | "ceilings";
@@ -36,11 +40,11 @@ const LIMIT_FIELDS: FieldDef[] = [
   { section: "limits", key: "videosPerUserPerDay", label: "Videos a day" },
   { section: "limits", key: "projectsPerUserPerDay", label: "Projects a day" },
   { section: "limits", key: "planRequestsPerProject", label: "Storyboard requests per project", help: "AI storyboards, changes and AI captions together. Never resets." },
-  { section: "limits", key: "voiceCharactersPerUserPerMonth", label: "Voice characters a month" },
+  { section: "limits", key: "voiceCharactersPerUserPerMonth", label: "Voice characters a month, per creator" },
 ];
 
 const CEILING_FIELDS: FieldDef[] = [
-  { section: "ceilings", key: "elevenLabsCharactersPerMonth", label: "Voice characters a month", help: "For everyone together. The free ElevenLabs plan has 10,000.", used: (s) => usedLine(s, "elevenlabs_characters_month", "Used this month") },
+  { section: "ceilings", key: "elevenLabsCharactersPerMonth", label: "Voice characters a month, whole app", help: "For everyone together. The free ElevenLabs plan has 10,000.", used: (s) => usedLine(s, "elevenlabs_characters_month", "Used this month") },
   { section: "ceilings", key: "geminiRequestsPerDay", label: "Gemini requests a day", help: "India day, midnight to midnight.", used: (s) => usedLine(s, "gemini_requests_day", "Used today") },
   { section: "ceilings", key: "spendInrPerDay", label: "Spend a day (₹)", help: "What the services really charge (₹0 on the free plans), India day.", used: (s) => usedLine(s, "spend_inr_day", "Spent today", true) },
 ];
@@ -71,9 +75,11 @@ const valuesOf = (s: AdminSettingsView): Values =>
   Object.fromEntries(ALL_FIELDS.map((f) => [fieldPath(f), String((s[f.section] as Record<string, number>)[f.key])]));
 
 const Card = ({ title, intro, testId, children }: { title: string; intro: string; testId: string; children: ReactNode }) => (
-  <AdminCard className="flex flex-col gap-6 p-6" testId={testId}>
+  <AdminCard className="flex flex-col gap-6 p-6" testId={testId} labelledBy={`${testId}-title`}>
     <div className="flex flex-col gap-1.5">
-      <h2 className="font-display text-xl font-bold tracking-tight text-text">{title}</h2>
+      <h2 id={`${testId}-title`} className="font-display text-xl font-bold tracking-tight text-text">
+        {title}
+      </h2>
       <p className="text-[13px] leading-relaxed text-muted">{intro}</p>
     </div>
     {children}
@@ -182,13 +188,17 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
     setErrors({});
     setProblem(null);
     setDone("Reloaded. These are the saved settings now.");
+    // QA Q2: the banner (the page's server part) follows the reloaded maintenance state, as after Save.
+    router.refresh();
   }
 
   function NumberField({ f }: { f: FieldDef }) {
     const path = fieldPath(f);
     const id = fieldId(f);
     const used = f.used?.(settings) ?? null;
-    const help = f.help ?? (f.section === "limits" ? `Range ${formatNumber(rangeOf(f).min)}–${formatNumber(rangeOf(f).max)}` : null);
+    // QA N3: every limit shows its range (the email fields name it in their F35 labels).
+    const range = f.section === "emails" ? null : `Range ${formatNumber(rangeOf(f).min)}–${formatNumber(rangeOf(f).max)}.`;
+    const help = [f.help, range].filter(Boolean).join(" ") || null;
     return (
       <div key={path} className="flex min-w-0 flex-col gap-2">
         <label htmlFor={id} className="text-sm font-medium text-text">
@@ -239,20 +249,28 @@ export function SettingsPanel({ initial, ranges }: { initial: AdminSettingsView;
     <form ref={formRef} onSubmit={onSubmit} noValidate className="flex max-w-3xl min-w-0 flex-col gap-6" data-testid="settings-form">
       <Card title="Maintenance mode" intro="Creators see a banner and new AI and video work is paused. They can still watch, download and publish their videos." testId="settings-maintenance">
         <label className="flex cursor-pointer items-center justify-between gap-4">
-          <span className="text-sm font-medium text-text">Maintenance mode is {maintenanceOn ? "on" : "off"}</span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={maintenanceOn}
-            disabled={busy}
-            onChange={(e) => setMaintenanceOn(e.target.checked)}
-            className="peer sr-only"
-            data-testid="settings-maintenance-active"
-          />
-          <span
-            aria-hidden="true"
-            className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-line bg-surface-2 transition peer-checked:border-amber peer-checked:bg-amber peer-focus-visible:outline-2 peer-focus-visible:outline-gold-cream after:absolute after:left-1 after:size-5 after:rounded-full after:bg-muted after:transition peer-checked:after:translate-x-5 peer-checked:after:bg-on-amber"
-          />
+          <span className="text-sm font-medium text-text">Maintenance mode</span>
+          <span className="flex items-center gap-3">
+            <span aria-hidden="true" className={cn("font-mono text-xs", maintenanceOn ? "text-amber" : "text-muted")} data-testid="settings-maintenance-state">
+              {maintenanceOn ? "On" : "Off"}
+            </span>
+            <input
+              id="settings-maintenance-active"
+              type="checkbox"
+              role="switch"
+              aria-label="Maintenance mode"
+              aria-checked={maintenanceOn}
+              checked={maintenanceOn}
+              disabled={busy}
+              onChange={(e) => setMaintenanceOn(e.target.checked)}
+              className="peer sr-only"
+              data-testid="settings-maintenance-active"
+            />
+            <span
+              aria-hidden="true"
+              className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-line bg-surface-2 transition peer-checked:border-amber peer-checked:bg-amber peer-focus-visible:outline-2 peer-focus-visible:outline-gold-cream after:absolute after:left-1 after:size-5 after:rounded-full after:bg-muted after:transition peer-checked:after:translate-x-5 peer-checked:after:bg-on-amber"
+            />
+          </span>
         </label>
         <div className="flex flex-col gap-2">
           <label htmlFor="settings-maintenance-message" className="text-sm font-medium text-text">

@@ -7,6 +7,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Button, ChoiceChips, cn, type ChoiceOption } from "@/components/ui";
 import type { Usage } from "@/lib/account/me";
 import type { Language, VoiceGender } from "@/lib/auth/session";
+import { PausedOr } from "@/components/app/PausedBox";
 import { pausedText } from "@/lib/paused-messages";
 import { createProjectPayload, pickedLanguageHint, type PickedChoice } from "@/lib/project/idea-payload";
 import { BrainstormPanel, type PickedIdea } from "./BrainstormPanel";
@@ -250,10 +251,18 @@ export function IdeaForm({ defaultLanguage, defaultVoiceGender, projectsToday, t
         className="mb-10"
       />
 
+      {/* F36 QA N1: a pause (maintenance, the app's daily limit) in the amber paused box. */}
       {formError && (
-        <div role="alert" className="mb-5 rounded-2xl border border-danger/40 bg-danger-bg px-4 py-3 text-sm text-text">
-          {formError}
-        </div>
+        <PausedOr
+          text={formError}
+          role="alert"
+          className="mb-5"
+          fallback={
+            <div role="alert" className="mb-5 rounded-2xl border border-danger/40 bg-danger-bg px-4 py-3 text-sm text-text">
+              {formError}
+            </div>
+          }
+        />
       )}
 
       <Button type="submit" fullWidth disabled={busy} aria-busy={busy}>

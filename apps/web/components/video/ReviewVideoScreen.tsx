@@ -70,6 +70,8 @@ export type VideoChanges = {
   canRequest: boolean;
   canRetry: boolean;
   requestsUsedUp: boolean;
+  /** The project's AI requests limit (Admin → Settings). */
+  requestLimit: number;
   unavailableNote: string | null;
 };
 
@@ -312,6 +314,7 @@ export function ReviewVideoScreen(props: ReviewVideoScreenProps) {
             canRequest={props.changes.canRequest}
             canRetry={props.changes.canRetry}
             requestsUsedUp={props.changes.requestsUsedUp}
+            requestLimit={props.changes.requestLimit}
             unavailableNote={props.changes.unavailableNote}
             disabled={false}
             announce={setNotice}

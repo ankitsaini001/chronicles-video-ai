@@ -44,6 +44,25 @@ export function istDateTime(iso: string): string {
   return `${p.day} ${p.month} ${p.year}, ${p.time} IST`;
 }
 
+/**
+ * F36 QA Q3: "12 Dec 2026, 7:00 PM IST" in the viewer's own timezone (the admin's account setting); India time
+ * when the zone is unknown. Built from the number parts, so the server and the browser print the same text.
+ */
+export function zonedDateTime(iso: string, timeZone: string): string {
+  let parts: Intl.DateTimeFormatPart[];
+  let zone = timeZone;
+  try {
+    parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(iso));
+  } catch {
+    return istDateTime(iso);
+  }
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const hours = part("hour") % 24;
+  const time = `${hours % 12 === 0 ? 12 : hours % 12}:${String(part("minute")).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+  if (zone === "Asia/Kolkata" || zone === "Asia/Calcutta") zone = "IST";
+  return `${part("day")} ${MONTHS[part("month") - 1]} ${part("year")}, ${time} ${zone}`;
+}
+
 /** "Nov 2026" for a `YYYY-MM`. */
 export function monthName(month: string): string {
   return `${MONTHS[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;

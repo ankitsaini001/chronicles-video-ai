@@ -48,6 +48,11 @@ export function changeEndedMessage(stage: ChangeStage, job: EndedChange): string
 }
 
 /** The note under the progress line while a change runs. */
+/** F36 QA Q1: shown instead of the box when the project used all its AI requests (the limit in Admin → Settings). */
+export function requestsUsedUpText(limit: number): string {
+  return `This project has used all ${limit} of its AI requests. You can still edit the narration yourself, or start a new project.`;
+}
+
 export function runningNote(stage: ChangeStage): string {
   return stage === "video"
     ? "This usually takes about a minute. Your video stays as it is; you can watch and download it meanwhile."

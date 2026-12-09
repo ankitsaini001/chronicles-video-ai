@@ -18,6 +18,8 @@ import {
   newPlanJob,
   ProjectActionError,
   readSettings,
+  scheduledForOf,
+  toAdminJobs,
   toAppSettings,
   toProjectResource,
   updateSettings,
@@ -33,7 +35,10 @@ import { ADMIN_RETRY_RACE, adminRetryError, EmptyBodySchema, jobsQuery, UpdateSe
 import { pauseProblem } from "../apps/web/lib/api/ai-pause";
 import { ApiProblem, handleApiRequest, type ApiDeps, type ApiEndpoint } from "../apps/web/lib/api/v1";
 import type { SessionUser } from "../apps/web/lib/auth/session";
-import { PAUSED_TITLE, pausedText, pausedTodayText } from "../apps/web/lib/paused-messages";
+import { zonedDateTime } from "../apps/web/lib/admin/format";
+import { jobStatusText, monthResetText, retryAction, retryDialogLines, todayHeaderText } from "../apps/web/lib/admin/view-text";
+import { MAINTENANCE_TITLE, PAUSED_TITLE, pausedParts, pausedText, pausedTodayText } from "../apps/web/lib/paused-messages";
+import { requestsUsedUpText } from "../apps/web/lib/storyboard/changes";
 
 // F36 (docs/features/F36-admin-jobs-spend.md): the new settings sections (maintenance, limits per creator,
 // limits for the whole app), the pause of new AI / video work (503 MAINTENANCE / SPEND_CEILING), the Jobs
@@ -403,7 +408,7 @@ describe("I8/I9 are admins only; I10 is for all staff", () => {
     const page = read("(admin)", "admin", "page.tsx");
     expect(page).toContain('{ key: "jobs", label: "Jobs", adminOnly: true }');
     expect(page).toContain('if ((raw === "settings" || raw === "jobs") && user.role !== "admin") redirect("/admin?tab=invites");');
-    expect(page).toContain("<TodayBox usage={await appTodayUsage(db)} />");
+    expect(page).toContain("<TodayBox usage={await appTodayUsage(db)} canEditLimits={user.role === \"admin\"} />");
   });
 
   it("every gated route checks the pause (C2, D5, D8, E2, C7, H1, I9)", () => {
@@ -510,5 +515,87 @@ describe("review N10, N11", () => {
   it("EmptyBodySchema: {} only", () => {
     expect(EmptyBodySchema.safeParse({}).success).toBe(true);
     expect(EmptyBodySchema.safeParse({ force: true }).success).toBe(false);
+  });
+});
+
+// ---------- browser-QA fixes (Q1, Q3, N1, N2, N5) ----------
+
+describe("QA Q1: the AI requests limit in the creator's words", () => {
+  it("the used-up sentence names the saved limit", () => {
+    expect(requestsUsedUpText(7)).toBe("This project has used all 7 of its AI requests. You can still edit the narration yourself, or start a new project.");
+  });
+  it("no screen hard-codes the old 20 (the storyboard's Ask for changes panel)", () => {
+    const src = readFileSync(path.join(import.meta.dirname, "..", "apps", "web", "components", "storyboard", "ChangesPanel.tsx"), "utf8");
+    expect(src).not.toMatch(/all its 20|20 AI changes/);
+    expect(src).toContain("requestsUsedUpText(props.requestLimit)");
+  });
+});
+
+describe("QA Q3: the Jobs list rows", () => {
+  const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
+  it("a scheduled post's waiting publish job → 'Scheduled for <time>' in the admin's timezone, no 'no update'", () => {
+    const sleeping = { type: "publish", state: "queued", updatedAt: at(120), scheduledFor: "2026-12-08T13:30:00.000Z" };
+    expect(jobStatusText(sleeping, NOW, "Asia/Kolkata")).toBe("Scheduled for 8 Dec 2026, 7:00 PM IST");
+    expect(jobStatusText(sleeping, NOW, "America/New_York")).toBe("Scheduled for 8 Dec 2026, 8:30 AM America/New_York");
+    expect(jobStatusText({ ...sleeping, scheduledFor: null }, NOW, "Asia/Kolkata")).toBe("Waiting to start");
+  });
+  it("other jobs: how long a queued or running job hasn't moved; finished ones just their state", () => {
+    expect(jobStatusText({ type: "plan", state: "running", updatedAt: at(20), scheduledFor: null }, NOW, "Asia/Kolkata")).toBe("Running · no update for 20 min");
+    expect(jobStatusText({ type: "generate", state: "succeeded", updatedAt: at(500), scheduledFor: null }, NOW, "Asia/Kolkata")).toBe("Done");
+  });
+  it("'Not retryable now' only on a failed job; nothing on a done, running or cancelled one", () => {
+    expect(retryAction({ state: "failed", retryable: true })).toBe("retry");
+    expect(retryAction({ state: "failed", retryable: false })).toBe("not_retryable");
+    for (const state of ["succeeded", "running", "queued", "cancelled", "needs_input"]) expect(retryAction({ state, retryable: false })).toBe("none");
+  });
+  it("scheduledForOf: only a queued publish job with a post time", () => {
+    const post = { scheduledAt: new Date("2026-12-08T13:30:00.000Z") };
+    expect(scheduledForOf({ type: "publish", state: "queued" }, post)).toBe("2026-12-08T13:30:00.000Z");
+    expect(scheduledForOf({ type: "publish", state: "running" }, post)).toBeNull();
+    expect(scheduledForOf({ type: "publish", state: "queued" }, { scheduledAt: null })).toBeNull();
+    expect(scheduledForOf({ type: "publish", state: "queued" }, null)).toBeNull();
+  });
+  it("toAdminJobs reads the post's time for a sleeping publish job (the I8 row's scheduledFor)", async () => {
+    const postId = new ObjectId();
+    const publish = job("publish", { state: "queued", error: null, inputRef: { postId } });
+    const rows: Record<string, Doc[]> = { posts: [{ _id: postId, state: "scheduled", jobId: publish._id, lastError: null, scheduledAt: new Date("2026-12-08T13:30:00.000Z") }] };
+    const db = { collection: (name: string) => ({ find: () => ({ toArray: async () => rows[name] ?? [] }), findOne: async () => null }) } as unknown as Db;
+    const [row] = await toAdminJobs(db, [publish]);
+    expect(row?.scheduledFor).toBe("2026-12-08T13:30:00.000Z");
+  });
+  it("zonedDateTime: an unknown zone falls back to India time", () => {
+    expect(zonedDateTime("2026-12-08T13:30:00.000Z", "Mars/Olympus")).toBe("8 Dec 2026, 7:00 PM IST");
+  });
+});
+
+describe("QA N1: pause sentences go in the amber paused box", () => {
+  it("pausedParts splits the daily-limit and maintenance sentences; any other text → null", () => {
+    expect(pausedParts(pausedTodayText("storyboard"))).toEqual({ title: `${PAUSED_TITLE}.`, rest: "The app reached its daily limit. Your storyboard is saved: come back after midnight (India time) to make the video." });
+    expect(AI_PAUSE_MESSAGES.MAINTENANCE.startsWith(MAINTENANCE_TITLE)).toBe(true);
+    expect(pausedParts(AI_PAUSE_MESSAGES.MAINTENANCE)).toEqual({ title: MAINTENANCE_TITLE, rest: "New AI and video work is paused for now. Please try again later." });
+    expect(pausedParts("Something went wrong on our side. Please try again.")).toBeNull();
+    expect(pausedParts(null)).toBeNull();
+  });
+});
+
+describe("QA N2: the Retry dialog names each job type's own checks", () => {
+  it("'the approved storyboard must still be the current one' only for a video job", () => {
+    expect(retryDialogLines("generate").join(" ")).toContain("the approved storyboard must still be the current one");
+    for (const type of ["plan", "revise", "caption", "publish"]) {
+      expect(retryDialogLines(type).join(" ")).not.toContain("approved storyboard");
+      expect(retryDialogLines(type)[0]).toMatch(/^The same checks as the creator's own Try again/);
+    }
+    expect(retryDialogLines("revise")[0]).toContain("AI requests left");
+    expect(retryDialogLines("caption")[0]).toContain("the video must still be the project's current one");
+  });
+});
+
+describe("QA N5: the Today box words", () => {
+  it("the voice month resets on the 1st (UTC)", () => {
+    expect(monthResetText("2027-01-01T00:00:00.000Z")).toBe("Resets 1 Jan (UTC)");
+  });
+  it("managers aren't sent to a Settings tab they can't open", () => {
+    expect(todayHeaderText(true)).toBe("Daily limits reset at midnight India time. Limits are set in Settings.");
+    expect(todayHeaderText(false)).toBe("Daily limits reset at midnight India time. An admin sets these limits.");
   });
 });

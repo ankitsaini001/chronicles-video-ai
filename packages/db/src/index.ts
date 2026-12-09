@@ -748,6 +748,7 @@ export {
   getAdminJob,
   listAdminJobs,
   postIdOfJob,
+  scheduledForOf,
   settleQuietJobs,
   toAdminJobResource,
   toAdminJobs,

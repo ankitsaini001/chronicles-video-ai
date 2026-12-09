@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { apiSend } from "@/components/storyboard/client";
 import { Note } from "@/components/storyboard/Note";
 import { Button, cn } from "@/components/ui";
+import { PausedOr } from "@/components/app/PausedBox";
 import { pausedText } from "@/lib/paused-messages";
 
 // ④ Publish, the CAPTION box (F29; Stitch "Step 4 Publish", CAPTION block). Shown only when Instagram
@@ -325,9 +326,15 @@ export function CaptionBox({
 
       {problem && (
         <div role="alert" data-testid="caption-problem">
-          <Note tone="problem" label="Caption: ">
-            {problem}
-          </Note>
+          {/* F36 QA N1: a pause (maintenance, the app's daily limit) in the amber paused box. */}
+          <PausedOr
+            text={problem}
+            fallback={
+              <Note tone="problem" label="Caption: ">
+                {problem}
+              </Note>
+            }
+          />
         </div>
       )}
     </section>

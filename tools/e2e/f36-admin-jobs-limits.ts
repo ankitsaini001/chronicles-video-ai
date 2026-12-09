@@ -19,6 +19,8 @@ import {
 } from "@bytereel/db";
 import { openBrowser } from "@remotion/renderer";
 import { ObjectId } from "mongodb";
+import { zonedDateTime } from "../../apps/web/lib/admin/format";
+import { requestsUsedUpText } from "../../apps/web/lib/storyboard/changes";
 
 /**
  * F36 end-to-end check over real HTTP ("Admin: jobs, global settings and the spend limits") with the
@@ -44,6 +46,12 @@ import { ObjectId } from "mongodb";
  * job; "Not retryable now"), the Settings form (a limit and maintenance saved with one Save), the creator's
  * banner and the paused message on the idea form, a manager without Jobs/Settings (?tab=jobs → Invite list)
  * but with the Today box, and no sideways scroll at phone width.
+ * Browser-QA fixes: the used-up sentence names the saved limit (Q1); Reload settings refreshes the banner (Q2);
+ * "All recent": a scheduled post's job reads "Scheduled for <time>", Done rows show no chip (Q3); the paused
+ * messages are amber and said at most twice under maintenance (N1); the Retry dialog's lines per type (N2);
+ * the Settings cards are named groups with ranges and distinct voice labels (N3); the switch is always named
+ * "Maintenance mode" with aria-checked (N4); the Today box's tracks, UTC month and manager wording (N5); the
+ * focus after "Load more" (N6).
  *
  * TEMP FILES: never in /tmp. In every terminal used below, first run from the repo root:
  *   mkdir -p runs/.tmp && export TMPDIR="$PWD/runs/.tmp"
@@ -311,6 +319,8 @@ async function main(): Promise<void> {
 }
 
 let p2: { projectId: string; jobId: string } = { projectId: "", jobId: "" };
+/** A scheduled post's sleeping publish job (QA Q3), kept until the browser checks. */
+let sleeper: { jobId: ObjectId; postId: ObjectId; scheduledAt: Date } | null = null;
 
 async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   // ---------- who may call what ----------
@@ -385,8 +395,15 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   });
   await db.collection<JobDocument>("jobs").insertOne(stuckJob);
   const sleepingAt = new Date(Date.now() - 2 * 3_600_000);
-  const sleeping: JobDocument = { ...newPlanJob({ ownerId: c.id, projectId: new ObjectId(), project: { input: { type: "topic", text: "A scheduled post", brainstormChoice: null }, language: "en", voiceGender: "female" }, now: sleepingAt }), type: "publish", idempotencyKey: `f36-sleeping-${tag}` };
+  const sleepingProject = new ObjectId();
+  const postId = new ObjectId();
+  const sleepingBase = newPlanJob({ ownerId: c.id, projectId: sleepingProject, project: { input: { type: "topic", text: "A scheduled post", brainstormChoice: null }, language: "en", voiceGender: "female" }, now: sleepingAt });
+  const sleeping: JobDocument = { ...sleepingBase, type: "publish", idempotencyKey: `f36-sleeping-${tag}`, inputRef: { postId } };
+  // Its post, scheduled for tomorrow at 19:00 IST (QA Q3: the list says when).
+  const scheduledAt = new Date(new Date(nextIndiaMidnight()).getTime() + 19 * 3_600_000);
+  await db.collection("posts").insertOne({ _id: postId, ownerId: c.id, projectId: sleepingProject, schemaVersion: 1, state: "scheduled", mode: "scheduled", jobId: sleeping._id, scheduledAt, lastError: null, createdAt: sleepingAt, updatedAt: sleepingAt });
   await db.collection<JobDocument>("jobs").insertOne(sleeping);
+  sleeper = { jobId: sleeping._id, postId, scheduledAt };
   const laterPage = await i8(admin, `?filter=recent&limit=1&cursor=${encodeURIComponent((await i8(admin, "?filter=recent&limit=1")).json.nextCursor ?? "")}`);
   // The first page above already settled it; reset it to "running" to prove a later page doesn't.
   await db.collection<JobDocument>("jobs").updateOne({ _id: stuckJob._id }, { $set: { state: "running", error: null, stages: stuckJob.stages, updatedAt: old, finishedAt: null } });
@@ -406,7 +423,8 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
     "a scheduled post's sleeping publish job is never touched by the check nor listed as stuck (still queued, unchanged)",
     sleepingNow?.state === "queued" && sleepingNow.updatedAt.getTime() === sleepingAt.getTime() && !(stuckList.json.items as Json[]).some((x) => x.id === sleeping._id.toHexString()),
   );
-  await db.collection("jobs").deleteOne({ _id: sleeping._id });
+  const sleepingRow = (await i8(admin, "?filter=recent")).json.items?.find((x: Json) => x.id === sleeping._id.toHexString());
+  check("QA Q3: I8 'All recent' gives the sleeping publish job its post's time (scheduledFor), not retryable", sleepingRow?.scheduledFor === scheduledAt.toISOString() && sleepingRow?.retryable === false, JSON.stringify(sleepingRow?.scheduledFor ?? null));
   const jobsPage = await get(admin.cookie, "/admin?tab=jobs");
   check("Admin → Jobs (server-rendered first page) shows the 'Was stuck' chip", jobsPage.status === 200 && jobsPage.text.includes('data-testid="job-stuck-chip"'));
 
@@ -427,7 +445,12 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   const withRoom = await actionsAt();
   await save(admin, { limits: { ...LIMIT_SETTINGS_DEFAULTS, planRequestsPerProject: requests } });
   const usedUp = await actionsAt();
+  const usedUpPage = await get(c.cookie, `/projects/${p1.projectId}/storyboard`);
   await save(admin, { limits: LIMIT_SETTINGS_DEFAULTS });
+  check(
+    `QA Q1: the storyboard's Ask for changes says "${requestsUsedUpText(requests)}" (the saved limit, never a fixed 20)`,
+    usedUpPage.status === 200 && usedUpPage.text.includes(requestsUsedUpText(requests)) && !usedUpPage.text.includes("20 AI changes"),
+  );
   check(`storyboard requests per project lowered to what the project used (${requests}): C3 no longer offers 'Ask for changes'; back to 20 it does`, withRoom.includes("request_revision") && !usedUp.includes("request_revision") && (await actionsAt()).includes("request_revision"), `${withRoom.join()} / ${usedUp.join()}`);
 
   // ---------- the app's daily Gemini limit ----------
@@ -454,6 +477,10 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
   check(
     "the storyboard page says it before the click: 'The app reached its daily limit. Your storyboard is saved: come back after midnight (India time) to make the video.' and Approve is greyed out",
     board.status === 200 && board.text.includes("The app reached its daily limit. Your storyboard is saved: come back after midnight (India time) to make the video.") && /<button[^>]*disabled=""[^>]*aria-describedby="approve-limit"|<button[^>]*aria-describedby="approve-limit"[^>]*disabled=""/.test(board.text),
+  );
+  check(
+    "QA N1: that note is the amber paused box ('Video generation is paused for today.' in bold), not the red 'Can't approve now' box",
+    /id="approve-limit"[^>]*data-testid="approve-paused"[^>]*class="[^"]*bg-warning-bg/.test(board.text) && board.text.includes("<strong class=\"font-bold\">Video generation is paused for today.</strong>") && !board.text.includes("Can't approve now"),
   );
   const e2 = await send(c.cookie, "POST", `/api/v1/jobs/${p2.jobId}/retry`, {}, { "idempotency-key": key() });
   const i9paused = await i9(admin, p2.jobId);
@@ -492,6 +519,14 @@ async function apiChecks(c: Tester, admin: Tester, m: Tester): Promise<void> {
     dash.text.includes('data-testid="maintenance-banner"') && dash.text.replace(/<[^>]+>/g, "").includes("Maintenance in progress. Back at 5 pm. You can still watch, download and publish your videos."),
   );
   check("staff see the banner too (Admin)", (await get(admin.cookie, "/admin")).text.includes('data-testid="maintenance-banner"'));
+  const mBoard = await get(c.cookie, `/projects/${p1.projectId}/storyboard`);
+  const visible = mBoard.text.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<[^>]+>/g, " ");
+  const times = visible.split("Maintenance in progress").length - 1;
+  check(
+    "QA N1: under maintenance the storyboard says it twice (the banner + the amber short reason by the greyed-out Approve, which describes it), no red note",
+    mBoard.status === 200 && times === 2 && !mBoard.text.includes('data-testid="approve-paused"') && !mBoard.text.includes("Can't approve now") && /<p id="approve-limit" class="text-xs text-warning">Maintenance in progress\.<\/p>/.test(mBoard.text) && /<button[^>]*aria-describedby="approve-limit"/.test(mBoard.text),
+    `said ${times} times`,
+  );
   const mc2 = await createProject(c, "How volcanoes erupt");
   check("C2 → 503 MAINTENANCE with the admin's message in details", mc2.status === 503 && errorOf(mc2).code === "MAINTENANCE" && errorOf(mc2).message === "Maintenance in progress. New AI and video work is paused for now. Please try again later." && errorOf(mc2).details?.message === "Back at 5 pm.");
   const m9 = await i9(admin, p2.jobId);
@@ -550,6 +585,15 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
       String(usage.videosToday),
     ].join("|");
     check("UI (admin): tabs Invite list|Users|API costs|Jobs|Settings; the Today box on API costs with the four tiles (I10's numbers)", (await js(tabs)) === "Invite list|Users|API costs|Jobs|Settings" && tiles === expectedTiles, `${String(tiles)} vs ${expectedTiles}`);
+    const todayWords = await js(`[document.querySelector('[data-testid="today-header"]')?.textContent, document.querySelectorAll('[data-testid="today-bar-track"]').length, [...document.querySelectorAll('[data-testid="today-elevenlabs_characters_month"] p')].pop()?.textContent].join("|")`);
+    check(
+      "QA N5 (admin): 'Daily limits reset at midnight India time. Limits are set in Settings.'; three bar tracks drawn; the voice month 'Resets <1st> (UTC)'",
+      typeof todayWords === "string" && todayWords.startsWith("Daily limits reset at midnight India time. Limits are set in Settings.|3|Resets 1 ") && todayWords.endsWith(" (UTC)"),
+      String(todayWords),
+    );
+    const trackSeen = await js(`(() => { const track = getComputedStyle(document.querySelector('[data-testid="today-bar-track"]')).backgroundColor; const tile = getComputedStyle(document.querySelector('[data-testid="today-gemini_requests_day"]')).backgroundColor; return track + "|" + tile; })()`);
+    const [trackColour, tileColour] = String(trackSeen).split("|");
+    check("QA N5: the empty track has its own visible colour (not transparent, not the tile's)", !!trackColour && trackColour !== "rgba(0, 0, 0, 0)" && trackColour !== tileColour, String(trackSeen));
 
     // Admin: Jobs.
     await p.goto({ url: `${base}/admin?tab=jobs`, timeout: 30_000 });
@@ -561,6 +605,8 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     const focus = await until(`(() => { const d = document.querySelector('[data-testid="retry-dialog"]'); return d?.open && ${testid} === "retry-cancel"; })()`);
     const text = await js(`document.querySelector('[data-testid="retry-text"]')?.textContent`);
     check("UI (admin): Retry opens 'Retry this job?' with the focus on Cancel and 'Storyboard for “How rainbows form” (<email>).'", focus === true && text === `Storyboard for “How rainbows form” (${c.email}).`, String(text));
+    const lines = await js(`[...document.querySelectorAll('[data-testid="retry-dialog"] li')].map((li) => li.textContent).join("|")`);
+    check("QA N2: the storyboard Retry names its own checks (AI requests left, the idea) and not 'the approved storyboard'", typeof lines === "string" && lines.includes("the project must still have AI requests left (the retry uses one)") && lines.includes("changes the idea") && !lines.includes("approved storyboard"), String(lines));
     // A double click on Retry in the dialog.
     await js(`(() => { const b = document.querySelector('[data-testid="retry-confirm"]'); b.click(); b.click(); return true; })()`);
     const done = await until(`${testid} === "jobs-done" ? document.activeElement.textContent : null`);
@@ -576,12 +622,48 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     check("UI (admin): phone width (360 px): the Jobs tab has no sideways scroll (the table scrolls inside its card)", (await js(noSideways)) === true);
     await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
 
+    // QA Q3 / N6: "All recent" with 55 older finished jobs (test data, 3 days old) so "Load more" appears.
+    const longAgo = new Date(Date.now() - 3 * 86_400_000);
+    const finished = Array.from({ length: 55 }, (_, i) => {
+      const at = new Date(longAgo.getTime() - i * 60_000);
+      const j = newPlanJob({ ownerId: c.id, projectId: new ObjectId(), project: { input: { type: "topic", text: `Old job ${i}`, brainstormChoice: null }, language: "en", voiceGender: "female" }, now: at });
+      return { ...j, idempotencyKey: `f36-old-${tag}-${i}`, state: "succeeded", finishedAt: at, updatedAt: at } as JobDocument;
+    });
+    await db.collection<JobDocument>("jobs").insertMany(finished);
+    await p.goto({ url: `${base}/admin?tab=jobs`, timeout: 30_000 });
+    await until(`!!document.querySelector('[data-testid="jobs-filter-recent"]')`);
+    await js(`(() => { document.querySelector('[data-testid="jobs-filter-recent"]').click(); return true; })()`);
+    const sleepSel = rowSel(sleeper!.jobId.toHexString());
+    await until(`!!${sleepSel}`);
+    const adminZone = String((await db.collection("user").findOne({ _id: admin.id }))?.timezone ?? "Asia/Kolkata");
+    const when = `Scheduled for ${zonedDateTime(sleeper!.scheduledAt.toISOString(), adminZone)}`;
+    const sleepText = await js(`${sleepSel}.querySelector('[data-testid="job-status"]')?.textContent`);
+    check(`QA Q3 (admin): the scheduled post's waiting job reads '${when}' (the admin's timezone), no 'no update', no chip`, sleepText === when && (await js(`!${sleepSel}.querySelector('[data-testid="job-not-retryable"], [data-testid="job-retry"]')`)) === true, String(sleepText));
+    const doneRows = await js(`(() => { const rows = [...document.querySelectorAll('[data-testid="job-row"]')].filter((r) => r.querySelector('[data-testid="job-status"]')?.textContent === "Done"); return rows.length + "|" + rows.filter((r) => r.querySelector('[data-testid="job-not-retryable"], [data-testid="job-retry"]')).length; })()`);
+    check("QA Q3 (admin): rows that finished fine ('Done') show no 'Not retryable now' chip (nor Retry)", typeof doneRows === "string" && Number(doneRows.split("|")[0]) >= 10 && doneRows.endsWith("|0"), String(doneRows));
+    const shownBefore = Number(await js(`document.querySelectorAll('[data-testid="job-row"]').length`));
+    await js(`(() => { document.querySelector('[data-testid="jobs-more"]').click(); return true; })()`);
+    const focusedIndex = await until(`document.activeElement?.dataset?.testid === "job-row" ? String([...document.querySelectorAll('[data-testid="job-row"]')].indexOf(document.activeElement)) : null`);
+    check(`QA N6 (admin): after 'Load more' the focus is on the first new row (row ${shownBefore + 1})`, shownBefore === 50 && focusedIndex === String(shownBefore), `${shownBefore} / ${String(focusedIndex)}`);
+    await db.collection("jobs").deleteMany({ _id: { $in: [...finished.map((j) => j._id), sleeper!.jobId] } });
+    await db.collection("posts").deleteOne({ _id: sleeper!.postId });
+
     // Admin: Settings, one Save for a limit and maintenance.
     await p.goto({ url: `${base}/admin?tab=settings`, timeout: 30_000 });
     await until(`!!document.querySelector('[data-testid="settings-limits"]')`);
     const cards = await js(`["settings-maintenance", "settings-limits", "settings-ceilings", "settings-emails"].every((id) => !!document.querySelector('[data-testid="' + id + '"]'))`);
     const shown = await js(`document.getElementById("settings-limits-videosPerUserPerDay").value + "|" + document.getElementById("settings-ceilings-geminiRequestsPerDay").value + "|" + document.getElementById("settings-maintenance-message").value`);
     check("UI (admin): Settings has Maintenance mode, Limits per creator, Limits for the whole app and Password reset emails, with the saved values", cards === true && shown === "3|400|Back at 5 pm.", String(shown));
+    const groups = await js(`["settings-maintenance", "settings-limits", "settings-ceilings", "settings-emails"].map((id) => { const el = document.querySelector('[data-testid="' + id + '"]'); return el.getAttribute("role") + ":" + document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent; }).join("|")`);
+    const hints = await js(`["settings-limits-planRequestsPerProject", "settings-ceilings-elevenLabsCharactersPerMonth", "settings-ceilings-geminiRequestsPerDay", "settings-ceilings-spendInrPerDay"].map((id) => document.getElementById(id + "-help")?.textContent ?? "").join("|")`);
+    const voiceLabels = await js(`document.querySelector('label[for="settings-limits-voiceCharactersPerUserPerMonth"]').textContent + "|" + document.querySelector('label[for="settings-ceilings-elevenLabsCharactersPerMonth"]').textContent`);
+    check(
+      "QA N3: each card is a group named by its heading; the four hints show their range (1–200 for storyboard requests); the voice fields read 'per creator' / 'whole app'",
+      groups === "group:Maintenance mode|group:Limits per creator|group:Limits for the whole app|group:Password reset emails" &&
+        typeof hints === "string" && hints.split("|").every((h) => /Range [\d,]+–[\d,]+\.$/.test(h)) && hints.split("|")[0]!.endsWith("Range 1–200.") &&
+        voiceLabels === "Voice characters a month, per creator|Voice characters a month, whole app",
+      `${String(groups)} / ${String(hints)} / ${String(voiceLabels)}`,
+    );
     const setField = async (id: string, value: string) => {
       await js(`(() => { const el = document.getElementById(${JSON.stringify(id)}); el.focus(); el.select(); return true; })()`);
       await cdp.send("Input.insertText", { text: value });
@@ -592,7 +674,11 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     check("UI (admin): 51 videos a day → 'Enter a whole number from 0 to 50.' under the field (focused), nothing saved", fieldError === "Enter a whole number from 0 to 50." && (await js(`document.activeElement?.id`)) === "settings-limits-videosPerUserPerDay", String(fieldError));
     await setField("settings-limits-videosPerUserPerDay", "4");
     await setField("settings-maintenance-message", "Updating the app.");
+    const switchSel = `document.querySelector('[data-testid="settings-maintenance-active"]')`;
+    const switchBefore = await js(`${switchSel}.getAttribute("aria-label") + "|" + ${switchSel}.getAttribute("aria-checked") + "|" + ${switchSel}.getAttribute("role")`);
     await js(`(() => { document.querySelector('[data-testid="settings-maintenance-active"]').click(); return true; })()`);
+    const switchAfter = await js(`${switchSel}.getAttribute("aria-label") + "|" + ${switchSel}.getAttribute("aria-checked")`);
+    check("QA N4: the switch is always named 'Maintenance mode' (role switch) and says its state with aria-checked (false → true)", switchBefore === "Maintenance mode|false|switch" && switchAfter === "Maintenance mode|true", `${String(switchBefore)} → ${String(switchAfter)}`);
     await js(`(() => { document.querySelector('[data-testid="settings-save"]').click(); return true; })()`);
     const saved = await until(`${testid} === "settings-done" ? document.activeElement.textContent : null`);
     const doc = await db.collection("settings").findOne({});
@@ -604,6 +690,19 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await p.setViewport({ width: 360, height: 760, deviceScaleFactor: 1 });
     check("UI (admin): phone width (360 px): the Settings tab has no sideways scroll", (await js(noSideways)) === true);
     await p.setViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+
+    // QA Q2: another admin switches maintenance off; this page's Save is stale; "Reload settings" also takes the banner away.
+    await save(admin, { maintenance: { active: false, message: null } });
+    const stillShown = await js(`!!document.querySelector('[data-testid="maintenance-banner"]')`);
+    await js(`(() => { document.querySelector('[data-testid="settings-save"]').click(); return true; })()`);
+    const reloadFocused = await until(`${testid} === "settings-reload"`);
+    await js(`(() => { document.querySelector('[data-testid="settings-reload"]').click(); return true; })()`);
+    const gone = await until(`!document.querySelector('[data-testid="maintenance-banner"]') && document.querySelector('[data-testid="settings-done"]')?.textContent === "Reloaded. These are the saved settings now."`);
+    check(
+      "QA Q2 (admin): a stale Save → Reload settings → the form AND the banner follow the saved state (the banner goes away without a page reload)",
+      stillShown === true && reloadFocused === true && gone === true && (await js(`document.querySelector('[data-testid="settings-maintenance-active"]').checked`)) === false,
+    );
+    await save(admin, { maintenance: { active: true, message: "Updating the app." } });
 
     // The creator: the banner, then the paused idea form.
     await as(c);
@@ -620,8 +719,9 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await js(`(() => { [...document.querySelectorAll('button[type="submit"]')].find((b) => b.textContent.includes("Create storyboard")).click(); return true; })()`);
     const alert = await until(`document.querySelector('form [role="alert"]')?.textContent`);
     check(
-      "UI (creator): the Gemini limit reached → 'Video generation is paused for today. Your idea is still here: try again after midnight (India time).' (the idea stays in the box)",
-      alert === "Video generation is paused for today. Your idea is still here: try again after midnight (India time)." && (await js(`document.getElementById("idea-text").value`)) === "How volcanoes erupt",
+      "UI (creator): the Gemini limit reached → 'Video generation is paused for today. Your idea is still here: try again after midnight (India time).' in the amber paused box (QA N1; the idea stays in the box)",
+      alert === "Video generation is paused for today. Your idea is still here: try again after midnight (India time)." && (await js(`document.getElementById("idea-text").value`)) === "How volcanoes erupt" &&
+        (await js(`document.querySelector('form [role="alert"]').hasAttribute("data-paused")`)) === true,
       String(alert),
     );
     await save(admin, { ceilings: CEILING_SETTINGS_DEFAULTS });
@@ -634,6 +734,8 @@ async function browserChecks(c: Tester, admin: Tester, m: Tester): Promise<void>
     await p.goto({ url: `${base}/admin?tab=costs`, timeout: 30_000 });
     const box = await until(`!!document.querySelector('[data-testid="today-box"]')`);
     check("UI (manager): tabs Invite list|Users|API costs (no Jobs, no Settings); ?tab=jobs → the Invite list; the Today box on API costs", landed === true && managerTabs === "Invite list|Users|API costs" && box === true, String(managerTabs));
+    const managerWords = await js(`document.querySelector('[data-testid="today-header"]')?.textContent`);
+    check("QA N5 (manager): the Today box says 'An admin sets these limits.' (no pointer to Settings)", managerWords === "Daily limits reset at midnight India time. An admin sets these limits.", String(managerWords));
   } finally {
     await browser.close({ silent: true });
   }

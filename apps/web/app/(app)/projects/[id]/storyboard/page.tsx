@@ -78,6 +78,7 @@ export default async function StoryboardPage({ params }: { params: Promise<{ id:
         revisions={history.items.reverse()}
         failedChange={failedChange}
         requestsUsedUp={project.planRequestCount >= limits.planRequestsPerProject}
+        requestLimit={limits.planRequestsPerProject}
         samplePresets={[...availableSamples()]}
         newVideoNote={cost ? newVideoNote(cost, today) : null}
         approveLimit={limit?.refusal ?? null}

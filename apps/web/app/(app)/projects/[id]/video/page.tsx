@@ -132,6 +132,7 @@ export default async function VideoPage({ params }: { params: Promise<{ id: stri
           canRequest: !storyboardChanged && resource.allowedActions.includes("request_revision") && !archived,
           canRetry: !storyboardChanged && failedChange?.canRetry === true,
           requestsUsedUp: project.planRequestCount >= planRequestLimit,
+          requestLimit: planRequestLimit,
           unavailableNote: !languageOn
             ? `AI changes aren't available for ${LANGUAGE_NAMES[project.language]} videos right now. You can still edit the narration yourself.`
             : storyboardChanged

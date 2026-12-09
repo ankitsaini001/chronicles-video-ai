@@ -5,7 +5,8 @@ import { VOICE_TEXT_LANG, type VoiceLanguage, type VoicePresetId } from "@bytere
 import type { PlanVersionResource, ProjectResource, RevisionResource } from "@bytereel/db";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui";
+import { PausedOr } from "@/components/app/PausedBox";
+import { Button, cn } from "@/components/ui";
 import { pausedText } from "@/lib/paused-messages";
 import { sceneNotes, sceneNumber, type SceneLike } from "@/lib/storyboard/view";
 import { approveLabel } from "@/lib/video/new-video";
@@ -34,6 +35,10 @@ import { VoiceMenu } from "./VoiceMenu";
 // characters, the app's monthly voice used up), a note says why and when it resets, and Approve /
 // Generate video is greyed out with a short reason next to it (worked out on the server with the
 // same functions D8 uses; D8 still checks everything).
+// F36 QA N1: while new work is paused the reason is amber, not red ("Video generation is paused for today"
+// in the amber paused box above the scenes); under maintenance the banner already says it, so the page adds
+// only the short reason by the greyed-out button (the banner + one line, never three times). A refusal on a
+// click that is a pause also shows in the amber box.
 
 export type StoryboardScreenProps = {
   project: ProjectResource;
@@ -42,14 +47,15 @@ export type StoryboardScreenProps = {
   revisions: RevisionResource[];
   /** The newest storyboard change request's job, when it failed (its message; Try again when `canRetry`). */
   failedChange: { id: string; message: string; canRetry: boolean } | null;
-  /** The project used all its 20 AI requests. */
+  /** The project used all its AI requests (`requestLimit`, Admin → Settings). */
   requestsUsedUp: boolean;
+  requestLimit: number;
   /** Voices with a recorded ▶ sample (F13). */
   samplePresets: VoicePresetId[];
   /** F26: what a new video of this version would record (null when there is no video yet or nothing to approve). */
   newVideoNote?: string | null;
   /** F27: the limit that would refuse approving now (the full sentence, and the short reason by the button), or null. */
-  approveLimit?: { message: string; short: string } | null;
+  approveLimit?: { message: string; short: string; paused?: "maintenance" | "today" } | null;
 };
 
 const LANGUAGE_NAMES: Record<VoiceLanguage, { text: string; lang?: string; english?: string }> = {
@@ -98,7 +104,7 @@ function focusMarked(target: string): void {
   (find(target) ?? find("version"))?.focus();
 }
 
-function Body({ project, version, revisions, failedChange, requestsUsedUp, samplePresets, newVideoNote, approveLimit, announce, problem, setProblem, focusTarget, setFocusTarget }: BodyProps) {
+function Body({ project, version, revisions, failedChange, requestsUsedUp, requestLimit, samplePresets, newVideoNote, approveLimit, announce, problem, setProblem, focusTarget, setFocusTarget }: BodyProps) {
   const router = useRouter();
   const language = project.language as VoiceLanguage;
   const lang = VOICE_TEXT_LANG[language];
@@ -210,8 +216,14 @@ function Body({ project, version, revisions, failedChange, requestsUsedUp, sampl
   const limited = Boolean(approveLimit);
   const canApprove = project.allowedActions.includes("approve_storyboard") && version.valid && !busy && editing === null && !limited;
   const canGenerate = approved && project.allowedActions.includes("generate_video") && version.valid && !busy && editing === null && !limited;
-  // F27: the button points screen readers to the full reason (the note above the scenes).
-  const limitReason = approveLimit ? <p className="text-xs text-danger">{approveLimit.short}</p> : null;
+  // F27: the button points screen readers to the full reason (the note above the scenes). F36 QA N1: under
+  // maintenance there is no note (the banner says it), so the short reason itself is that description.
+  const pausedFor = approveLimit?.paused;
+  const limitReason = approveLimit ? (
+    <p id={pausedFor === "maintenance" ? "approve-limit" : undefined} className={cn("text-xs", pausedFor ? "text-warning" : "text-danger")}>
+      {approveLimit.short}
+    </p>
+  ) : null;
   // F23: the video job stopped because the storyboard must change (too long/short, unclear wording).
   const needsChange = project.lastError?.code === "NEEDS_INPUT" ? project.lastError.message : null;
   // F23 (founder decision 5): an older video stays the project's video until a new one is made.
@@ -256,24 +268,31 @@ function Body({ project, version, revisions, failedChange, requestsUsedUp, sampl
       </header>
 
       {problem && (
-        <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-danger/40 bg-danger-bg px-4 py-3 text-sm text-text">
-          <span className="min-w-0 flex-1">{problem.message}</span>
-          {problem.stale && (
-            <button
-              type="button"
-              onClick={() => {
-                setProblem(null);
-                router.refresh();
-              }}
-              className="cursor-pointer rounded-full border border-line px-3 py-1 text-xs font-medium hover:border-amber/40"
-            >
-              Refresh
-            </button>
-          )}
-        </div>
+        <PausedOr
+          text={problem.message}
+          role="alert"
+          className="mt-4"
+          fallback={
+            <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-danger/40 bg-danger-bg px-4 py-3 text-sm text-text">
+              <span className="min-w-0 flex-1">{problem.message}</span>
+              {problem.stale && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProblem(null);
+                    router.refresh();
+                  }}
+                  className="cursor-pointer rounded-full border border-line px-3 py-1 text-xs font-medium hover:border-amber/40"
+                >
+                  Refresh
+                </button>
+              )}
+            </div>
+          }
+        />
       )}
 
-      {(needsChange || hasOlderVideo || newVideoNote || approveLimit) && (
+      {(needsChange || hasOlderVideo || newVideoNote || (approveLimit && pausedFor !== "maintenance")) && (
         <div className="mt-4 flex flex-col gap-2">
           {needsChange && (
             <Note tone="problem">
@@ -282,10 +301,17 @@ function Body({ project, version, revisions, failedChange, requestsUsedUp, sampl
           )}
           {hasOlderVideo && <Note tone="warning">Your earlier video (made from an older version) is kept until you make a new one.</Note>}
           {newVideoNote && <Note tone="warning">{newVideoNote}</Note>}
-          {approveLimit && (
-            <Note tone="problem" id="approve-limit" label="Can't approve now: ">
-              {approveLimit.message}
-            </Note>
+          {approveLimit && pausedFor !== "maintenance" && (
+            <PausedOr
+              text={approveLimit.message}
+              id="approve-limit"
+              testId="approve-paused"
+              fallback={
+                <Note tone="problem" id="approve-limit" label="Can't approve now: ">
+                  {approveLimit.message}
+                </Note>
+              }
+            />
           )}
         </div>
       )}
@@ -358,6 +384,7 @@ function Body({ project, version, revisions, failedChange, requestsUsedUp, sampl
             canRequest={project.allowedActions.includes("request_revision")}
             canRetry={failedChange?.canRetry === true}
             requestsUsedUp={requestsUsedUp}
+            requestLimit={requestLimit}
             unavailableNote={languageOn ? null : `AI changes aren't available for ${LANGUAGE_WORDS[language]} videos right now. You can still edit the narration yourself.`}
             disabled={busy || editing !== null}
             announce={announce}

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { apiSend, newIdempotencyKey } from "@/components/storyboard/client";
 import { Button, cn } from "@/components/ui";
+import { PausedOr } from "@/components/app/PausedBox";
 import { pausedText } from "@/lib/paused-messages";
 import { captionSteps, videoSteps, waitingText, type VideoStepStatus } from "@/lib/video/steps";
 
@@ -184,10 +185,18 @@ export function MakingVideoScreen(props: MakingVideoScreenProps) {
             {props.error?.message ?? "Something went wrong on our side. Please try again."}
           </p>
         )}
+        {/* F36 QA N1: a pause (maintenance, the app's daily limit) in the amber paused box. */}
         {problem && (
-          <p role="alert" className="mb-6 text-sm text-danger">
-            {problem}
-          </p>
+          <PausedOr
+            text={problem}
+            role="alert"
+            className="mb-6"
+            fallback={
+              <p role="alert" className="mb-6 text-sm text-danger">
+                {problem}
+              </p>
+            }
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-5">

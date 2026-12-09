@@ -5,8 +5,21 @@
 //   API's message "Video generation is paused for today" + one line saying where the work is and when to
 //   come back. The monthly voice ceiling (`voice_characters_per_month`) keeps its own F27 sentence.
 // - 503 MAINTENANCE: the API's message as it is.
+// QA N1: these sentences are shown in the amber "paused" box (components/app/PausedBox.tsx), not the red
+// error box; `pausedParts` tells a pause sentence from any other message and splits off its bold title.
 
 export const PAUSED_TITLE = "Video generation is paused for today";
+/** The first words of the 503 MAINTENANCE message (AI_PAUSE_MESSAGES.MAINTENANCE; a unit test checks they match). */
+export const MAINTENANCE_TITLE = "Maintenance in progress.";
+
+/** A pause sentence (from `pausedText`) → its bold title and the rest; any other text → null. */
+export function pausedParts(text: string | null | undefined): { title: string; rest: string } | null {
+  if (!text) return null;
+  for (const title of [`${PAUSED_TITLE}.`, MAINTENANCE_TITLE]) {
+    if (text.startsWith(title)) return { title, rest: text.slice(title.length).trim() };
+  }
+  return null;
+}
 
 /** Where the refused action lives (the line after the title). */
 export type PausedStep = "idea" | "plan" | "storyboard" | "change" | "video" | "brainstorm" | "caption";

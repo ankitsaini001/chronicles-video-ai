@@ -28,6 +28,8 @@ import { DEFAULT_TIMEZONE, isValidTimezone } from "./usage";
 // - `retryable`: a cheap read-only hint for the Retry button, by the same rules as the creator's Try again
 //   (E2 / H6) without the parts that need a transaction (the approval re-check, the voice limit): I9 checks
 //   everything again and answers 409 with the reason when something changed.
+// - `scheduledFor` (QA Q3): a scheduled post's publish job waiting `queued` for its time → the post's time, so
+//   the screen says "Scheduled for …" instead of "no update for N min".
 // No new index: `failed`/`stuck` use `state_updatedAt`; `recent` sorts the jobs collection (small in V1).
 
 export const ADMIN_JOB_FILTERS = ["failed", "stuck", "recent"] as const;
@@ -43,6 +45,8 @@ export type AdminJobResource = JobResource & {
   idempotencyKey: string;
   wasStuck: boolean;
   retryable: boolean;
+  /** A queued publish job of a scheduled post: the post's time (ISO, UTC); else null. */
+  scheduledFor: string | null;
 };
 
 /** A job that has not moved for this long may be stuck (the stuck-job rule's shortest limit). */
@@ -117,7 +121,7 @@ export async function toAdminJobs(db: Db, docs: JobDocument[]): Promise<AdminJob
   const [owners, projects, posts, limits] = await Promise.all([
     db.collection<{ _id: ObjectId; email: string }>(USER_COLLECTION).find({ _id: { $in: ownerIds } }, { projection: { email: 1 } }).toArray(),
     db.collection<ProjectDocument>(PROJECTS_COLLECTION).find({ _id: { $in: projectIds } }).toArray(),
-    postIds.length ? db.collection<PostDocument>(POSTS_COLLECTION).find({ _id: { $in: postIds } }, { projection: { state: 1, jobId: 1, lastError: 1 } }).toArray() : Promise.resolve([] as PostDocument[]),
+    postIds.length ? db.collection<PostDocument>(POSTS_COLLECTION).find({ _id: { $in: postIds } }, { projection: { state: 1, jobId: 1, lastError: 1, scheduledAt: 1 } }).toArray() : Promise.resolve([] as PostDocument[]),
     readAppLimits(db),
   ]);
   const emailOf = new Map(owners.map((u) => [u._id.toHexString(), u.email]));
@@ -136,6 +140,7 @@ export async function toAdminJobs(db: Db, docs: JobDocument[]): Promise<AdminJob
       idempotencyKey: job.idempotencyKey,
       wasStuck: wasStuckJob(job),
       retryable: adminRetryableNow(job, project, post, limits.planRequestsPerProject),
+      scheduledFor: scheduledForOf(job, post),
     };
   });
 }
@@ -178,6 +183,11 @@ export async function listAdminJobs(
   return { items: await toAdminJobs(db, page), nextCursor: docs.length > limit && last ? encodeAdminCursor("jobs", filterKey, last.updatedAt, last._id) : null };
 }
 
+/** A scheduled post's publish job waiting for its time → the post's time (ISO); else null. */
+export function scheduledForOf(job: Pick<JobDocument, "type" | "state">, post: Pick<PostDocument, "scheduledAt"> | null): string | null {
+  return job.type === "publish" && job.state === "queued" && post?.scheduledAt ? post.scheduledAt.toISOString() : null;
+}
+
 /** One I8 row from what the caller already read (I9's answer: built inside its transaction, no reads). */
 export function toAdminJobResource(job: JobDocument, extras: { ownerEmail: string | null; projectTitle: string | null; retryable?: boolean }): AdminJobResource {
   return {
@@ -189,6 +199,8 @@ export function toAdminJobResource(job: JobDocument, extras: { ownerEmail: strin
     idempotencyKey: job.idempotencyKey,
     wasStuck: wasStuckJob(job),
     retryable: extras.retryable ?? false,
+    // I9 restarts a failed job: it runs now, never "scheduled".
+    scheduledFor: null,
   };
 }
 
